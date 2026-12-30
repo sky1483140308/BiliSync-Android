@@ -192,10 +192,12 @@ class SyncplayClient(
         ui { send(mapOf("Chat" to payload)) }
     }
 
-    /** 房主退出时广播房间销毁指令，成员收到后立即退房并标记房间销毁 */
-    fun sendRoomDestroy(code: String) {
-        if (!logged || code.isEmpty()) return
-        val payload = DESTROY_PREFIX + code
+    /** 房主退出时广播房间销毁指令，成员收到后立即退房并标记房间销毁。
+     *  用真实 Syncplay 房间名（可能带 -PIN）做载荷，与成员端 `room.trim()` 校验一致。 */
+    fun sendRoomDestroy(code: String = room.trim()) {
+        val target = code.ifEmpty { room.trim() }
+        if (!logged || target.isEmpty()) return
+        val payload = DESTROY_PREFIX + target
         if (payload.length > 148) return
         ui { send(mapOf("Chat" to payload)) }
     }

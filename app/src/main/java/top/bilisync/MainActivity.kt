@@ -547,6 +547,17 @@ class MainActivity : Activity() {
             }
             c.addView(meRow("房主退出二次确认", subtitle = "点后房间解散提示",
                 trailing = exitSwitch))
+            val pinSwitch = IosSwitch(this).apply {
+                setChecked(LocalStore.requirePin(this@MainActivity))
+                onChanged = { on ->
+                    LocalStore.setRequirePin(this@MainActivity, on)
+                    Toast.makeText(this@MainActivity,
+                        if (on) "已开启，新建房间自动生成 4 位进房码" else "已关闭，新建房间无需进房码（老房间仍保留原 PIN）",
+                        Toast.LENGTH_SHORT).show()
+                }
+            }
+            c.addView(meRow("进房密码（二重验证）", subtitle = "新建房间自动生成 4 位进房码，邀请链接自动带上",
+                trailing = pinSwitch))
             c.addView(AppUi.tv(this, "房主离开时房间会解散并通知所有成员一起退出", 12.5f, AppUi.TEXT3).apply {
                 setPadding(inset, dp(4), inset, dp(10))
             })
@@ -2100,11 +2111,19 @@ class MainActivity : Activity() {
     }
 
     // ============ 邀请链接 ============
+    /** 手动转发用的合并口令：房间码-进房码（如 RZRW4R-4827），单框一次粘贴即可进房 */
+    private fun roomPasscode(room: String): String {
+        val pin = LocalStore.roomPin(this, room)
+        return if (pin.length == 4) "$room-$pin" else room
+    }
+
     private fun buildInviteLink(roomOverride: String? = null): String {
         val room = roomOverride ?: currentRoom.ifEmpty { etRoom.text.toString().trim().ifEmpty { "bilisync-room" } }
         val bvid = currentResult?.bvid?.takeIf { !it.startsWith("quark|") }
             ?: BiliParser.extractBvidOrEmpty(etUrl.text.toString())
         val sb = StringBuilder("bilisync://join?room=").append(URLEncoder.encode(room, "UTF-8"))
+        val pin = LocalStore.roomPin(this, room)
+        if (pin.length == 4) sb.append("&pin=").append(pin)
         if (bvid.isNotEmpty()) {
             sb.append("&bvid=").append(bvid).append("&page=").append(pageIndex)
         }
@@ -2114,15 +2133,17 @@ class MainActivity : Activity() {
     private fun showInviteDialog(roomOverride: String? = null) {
         val link = buildInviteLink(roomOverride)
         val room = roomOverride ?: currentRoom.ifEmpty { etRoom.text.toString().trim().ifEmpty { "bilisync-room" } }
+        val passcode = roomPasscode(room)
+        val hasPin = passcode != room
         val sheet = IosSheet.create(this)
         sheet.largeTitle("邀请好友", "把链接发给好友，对方打开即可加入房间 $room 并同步播放。")
 
         val codeCard = sheet.section()
-        codeCard.addView(Ios.tv(this, "房间码", 13f, Ios.SECONDARY).apply {
+        codeCard.addView(Ios.tv(this, if (hasPin) "进房口令（房间码-进房码）" else "房间码", 13f, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(20), 0, dp(4))
         })
-        codeCard.addView(Ios.tv(this, room, 30f, Ios.LABEL, 2).apply {
+        codeCard.addView(Ios.tv(this, passcode, 30f, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.08f
             setPadding(0, 0, 0, dp(20))
@@ -2159,12 +2180,14 @@ class MainActivity : Activity() {
         Ios.addRow(actions, Ios.cardTextButton(this, "分享…") {
             val share = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, "来 BiliSync 一起看 B 站吧！房间码 $room。复制这段链接，打开 App 即可自动加入：$link")
+                val manual = if (hasPin) "进房口令 $passcode（手动输入填这一串即可）" else "房间码 $room"
+                putExtra(Intent.EXTRA_TEXT, "来 BiliSync 一起看 B 站吧！$manual。复制这段链接，打开 App 即可自动加入：$link")
             }
             startActivity(Intent.createChooser(share, "分享邀请链接"))
         })
         sheet.add(actions)
-        sheet.footer("好友也可以直接在 App 首页输入房间码加入。")
+        sheet.footer(if (hasPin) "好友点链接一键进入；手动输入时填上面的进房口令即可，无需分开输两个码。"
+                     else "好友点链接一键进入，或在 App 首页输入房间码 $room 加入。")
         sheet.show()
     }
 
@@ -2176,9 +2199,9 @@ class MainActivity : Activity() {
     /** 加入方：粘贴房主发来的邀请链接或房间码 */
     private fun showJoinByLinkDialog() {
         val sheet = IosSheet.create(this)
-        sheet.largeTitle("加入房间", "粘贴好友发来的邀请链接，或直接输入房间码。")
+        sheet.largeTitle("加入房间", "粘贴好友发来的邀请链接，或直接输入房间码 / 进房口令。")
         val card = sheet.section()
-        val et = Ios.field(this, "邀请链接或房间码")
+        val et = Ios.field(this, "邀请链接 / 房间码 / 进房口令")
         Ios.addRow(card, et, 0)
         sheet.gap(20)
         val pasteCard = Ios.card(this)
@@ -2202,14 +2225,22 @@ class MainActivity : Activity() {
         sheet.show()
     }
 
-    /** 解析粘贴的文本（可能是完整 bilisync:// 链接、带前后文字、B站链接、或纯房间码） */
+    /** 解析手动输入的房间码或合并口令（RZRW4R-4827 → 房间码 + PIN），返回 Pair(房间码, PIN) */
+    private fun parseRoomInput(raw: String): Pair<String, String> {
+        val s = normRoom(raw)
+        val m = Regex("^([A-Z0-9]{6})-?([0-9]{4})$").find(s)
+        return if (m != null) m.groupValues[1] to m.groupValues[2] else s to ""
+    }
+
+    /** 解析粘贴的文本（可能是完整 bilisync:// 链接、带前后文字、B站链接、或房间码/合并口令） */
     private fun applyInviteText(raw: String) {
         val uri = extractInviteUri(raw)
         if (uri != null) {
             applyInviteParams(
                 uri.getQueryParameter("room")?.trim().orEmpty(),
                 uri.getQueryParameter("bvid")?.trim().orEmpty(),
-                uri.getQueryParameter("page")?.toIntOrNull() ?: 1
+                uri.getQueryParameter("page")?.toIntOrNull() ?: 1,
+                uri.getQueryParameter("pin")?.trim().orEmpty()
             )
             return
         }
@@ -2218,7 +2249,12 @@ class MainActivity : Activity() {
             createRoomFromRawInput(raw)
             return
         }
-        val room = raw.trim().take(35)
+        val (room, pin) = parseRoomInput(raw.take(35))
+        if (!LocalStore.isValidRoomCode(room)) {
+            Toast.makeText(this, "房间码应为 6 位字母或数字（可附带 4 位进房码，如 RZRW4R-4827）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (pin.isNotEmpty()) LocalStore.setRoomPin(this, room, pin)
         etRoom.setText(room)
         switchHomeTab(TAB_ROOMS)
         joinRoomWithoutSource(room)
@@ -2245,12 +2281,13 @@ class MainActivity : Activity() {
         applyInviteParams(
             data.getQueryParameter("room")?.trim().orEmpty(),
             data.getQueryParameter("bvid")?.trim().orEmpty(),
-            data.getQueryParameter("page")?.toIntOrNull() ?: 1
+            data.getQueryParameter("page")?.toIntOrNull() ?: 1,
+            data.getQueryParameter("pin")?.trim().orEmpty()
         )
     }
 
     /** 深链与粘贴链接共用的入房逻辑：有房间就进房，没有就新开一个 */
-    private fun applyInviteParams(room: String, bvid: String, page: Int) {
+    private fun applyInviteParams(room: String, bvid: String, page: Int, pin: String = "") {
         if (room.isEmpty() && bvid.isEmpty()) return
         val isQuarkBvid = bvid.startsWith("quark|")
         val targetRoom = normRoom(room)
@@ -2262,6 +2299,8 @@ class MainActivity : Activity() {
             Toast.makeText(this, "邀请链接里的房间码无效（应为 6 位字母或数字）", Toast.LENGTH_SHORT).show()
             return
         }
+        // 邀请链接带的 4 位进房 PIN 记到本机，connectSync* 据此拼出真实 Syncplay 房间名
+        if (pin.length == 4) LocalStore.setRoomPin(this, targetRoom, pin)
         etRoom.setText(targetRoom)
         if (bvid.isNotEmpty() && !isQuarkBvid) etUrl.setText("https://www.bilibili.com/video/$bvid")
         if (LocalStore.isRoomDestroyed(this, targetRoom)) {
@@ -2330,10 +2369,11 @@ class MainActivity : Activity() {
         // 独立播放器（libmpv）接管播放：停掉主页遗留的 ExoPlayer，避免两路音频同时播放（双重唱）
         stopLegacyPlayer()
         val pg = page.coerceIn(1, res.pages.size)
-        // 进入房间后只把房间号放进剪贴板（好友直接输入房间码即可加入；完整邀请链接在房内「邀请」里）
+        // 进入房间后把合并口令（房间码-进房码）放进剪贴板，好友粘贴一次即可加入；完整邀请链接在房内「邀请」里
         if (room.isNotEmpty()) {
-            copyToClipboard(room)
-            Toast.makeText(this, "已进入房间 $room，房间号已复制到剪贴板", Toast.LENGTH_LONG).show()
+            val pass = roomPasscode(room)
+            copyToClipboard(pass)
+            Toast.makeText(this, "已进入房间 $room，进房口令 $pass 已复制", Toast.LENGTH_LONG).show()
         }
         PlayerActivity.launch(this, res, pg, minOf(qn, maxAllowedQn()), room)
     }
@@ -2590,11 +2630,12 @@ class MainActivity : Activity() {
             applyInviteText(raw)
             return
         }
-        val code = normRoom(raw)
+        val (code, pin) = parseRoomInput(raw)
         if (!LocalStore.isValidRoomCode(code)) {
-            Toast.makeText(this, "房间码应为 6 位字母或数字", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "房间码应为 6 位字母或数字（或 房间码-进房码）", Toast.LENGTH_SHORT).show()
             return
         }
+        if (pin.isNotEmpty()) LocalStore.setRoomPin(this, code, pin)
         // 「加入房间」= 进入该房间本身：连同步服务器并进播放页；有房主片源自动跟随，没有就等待房主选片
         joinRoomWithoutSource(code)
     }
@@ -2756,7 +2797,7 @@ class MainActivity : Activity() {
         // onRemoteFileList 会先于播放页 onCreate 到达而被 MainActivity 丢弃，只能干等下一次
         // Set.file/List 广播（Syncplay 不周期性广播 List），表现就是「加入房间缓冲变得很长」。
         PlayerActivity.launchWaiting(this, room, currentQn)
-        try { copyToClipboard(room) } catch (_: Exception) {}
+        try { copyToClipboard(roomPasscode(room)) } catch (_: Exception) {}
         if (!isOwner) {
             // 加入别人的房间：后台并行校验房间是否存在（不阻塞打开播放页/跟随片源）。
             // 5 秒内 onUsers 出现其他成员即校验通过；超时仍只有自己 → 判定房间不存在或已解散，退出并提示。
@@ -2822,6 +2863,11 @@ class MainActivity : Activity() {
     private fun bindRoom(room: String, res: BiliParser.Result) {
         myName = currentNickname()
         currentRoom = room
+        // 二重验证：建房（成为房主）时生成 4 位进房 PIN，编进 Syncplay 房间名实现服务端原生隔离；
+        // 已存在 PIN 的房间复用旧 PIN，避免房主重进导致已发出的邀请链接失效
+        if (LocalStore.requirePin(this) && LocalStore.roomPin(this, room).isEmpty()) {
+            LocalStore.setRoomPin(this, room, LocalStore.genPin())
+        }
         // 创建房间者 = 房主：记录本地并广播 OWNER 给成员
         roomOwnerName = myName
         LocalStore.setRoomOwner(this, room, myName)
@@ -2850,7 +2896,8 @@ class MainActivity : Activity() {
             applyInviteParams(
                 uri.getQueryParameter("room")?.trim().orEmpty(),
                 uri.getQueryParameter("bvid")?.trim().orEmpty(),
-                uri.getQueryParameter("page")?.toIntOrNull() ?: 1
+                uri.getQueryParameter("page")?.toIntOrNull() ?: 1,
+                uri.getQueryParameter("pin")?.trim().orEmpty()
             )
             return
         }
@@ -3262,7 +3309,7 @@ class MainActivity : Activity() {
         PlayBridge.syncAdoptFile = { id, dur -> syncClient?.adoptFile(id, dur) }
         PlayBridge.syncSendChat = { msg -> syncClient?.sendChat(msg) }
         PlayBridge.syncSendSpeed = { sp -> syncClient?.sendSpeed(sp) }
-        PlayBridge.syncSendRoomDestroy = { code -> syncClient?.sendRoomDestroy(code) }
+        PlayBridge.syncSendRoomDestroy = { syncClient?.sendRoomDestroy() }
         PlayBridge.syncSendRequestOwnerPlay = { syncClient?.sendRequestOwnerPlay() }
         PlayBridge.syncSendDirectLink = { dl ->
             if (LocalStore.shareDirectLink(this) || dl.sourceKind == "quark") {
@@ -3274,7 +3321,8 @@ class MainActivity : Activity() {
         roomOwnerName = if (savedOwner == myName) savedOwner else ""
         // 同步给 PlayerActivity（退出判 amOwner、换源门禁、房主标记都读 PlayBridge.roomOwner）
         PlayBridge.roomOwner = roomOwnerName
-        syncClient = SyncplayClient(LocalStore.syncHost(this), LocalStore.SYNC_PORT, myName, room, syncCallbacks()).also {
+        syncClient = SyncplayClient(LocalStore.syncHost(this), LocalStore.SYNC_PORT, myName,
+            LocalStore.makeSyncRoom(this, room), syncCallbacks()).also {
             it.stateEnabled = syncEnabled
             it.roomOwner = roomOwnerName
             it.start("")
@@ -3305,7 +3353,7 @@ class MainActivity : Activity() {
         PlayBridge.syncAdoptFile = { id, dur -> syncClient?.adoptFile(id, dur) }
         PlayBridge.syncSendChat = { msg -> syncClient?.sendChat(msg) }
         PlayBridge.syncSendSpeed = { sp -> syncClient?.sendSpeed(sp) }
-        PlayBridge.syncSendRoomDestroy = { code -> syncClient?.sendRoomDestroy(code) }
+        PlayBridge.syncSendRoomDestroy = { syncClient?.sendRoomDestroy() }
         PlayBridge.syncSendRequestOwnerPlay = { syncClient?.sendRequestOwnerPlay() }
         PlayBridge.syncSendDirectLink = { dl ->
             if (LocalStore.shareDirectLink(this) || dl.sourceKind == "quark") {
@@ -3316,7 +3364,8 @@ class MainActivity : Activity() {
         roomOwnerName = if (savedOwner == myName) savedOwner else ""
         // 同步给 PlayerActivity（退出判 amOwner、换源门禁、房主标记都读 PlayBridge.roomOwner）
         PlayBridge.roomOwner = roomOwnerName
-        syncClient = SyncplayClient(LocalStore.syncHost(this), LocalStore.SYNC_PORT, myName, room, syncCallbacks()).also {
+        syncClient = SyncplayClient(LocalStore.syncHost(this), LocalStore.SYNC_PORT, myName,
+            LocalStore.makeSyncRoom(this, room), syncCallbacks()).also {
             it.stateEnabled = syncEnabled
             it.roomOwner = roomOwnerName
             it.start(fileId, res.durationSec.toDouble())

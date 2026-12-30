@@ -2231,6 +2231,8 @@ class PlayerActivity : Activity() {
         val r = room
         if (r.isEmpty()) return ""
         val sb = StringBuilder("bilisync://join?room=").append(URLEncoder.encode(r, "UTF-8"))
+        val pin = LocalStore.roomPin(this, r)
+        if (pin.length == 4) sb.append("&pin=").append(pin)
         val b = (res?.bvid?.ifEmpty { null } ?: bvid)?.takeIf { !it.startsWith("quark|") }
         if (b != null && b.isNotEmpty()) sb.append("&bvid=").append(b).append("&page=").append(pageIndex)
         return sb.toString()
@@ -2243,15 +2245,18 @@ class PlayerActivity : Activity() {
             return
         }
         val link = buildRoomInviteLink()
+        val pin = LocalStore.roomPin(this, room)
+        val passcode = if (pin.length == 4) "$room-$pin" else room
+        val hasPin = pin.length == 4
         val sheet = IosSheet.create(this)
         sheet.largeTitle("分享房间", "好友点开链接即可加入房间 $room 并同步播放。")
 
         val codeCard = sheet.section()
-        codeCard.addView(Ios.tv(this, "房间码", 13f, Ios.SECONDARY).apply {
+        codeCard.addView(Ios.tv(this, if (hasPin) "进房口令（房间码-进房码）" else "房间码", 13f, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(20), 0, dp(4))
         })
-        codeCard.addView(Ios.tv(this, room, 30f, Ios.LABEL, 2).apply {
+        codeCard.addView(Ios.tv(this, passcode, 30f, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.08f
             setPadding(0, 0, 0, dp(20))
@@ -2289,14 +2294,16 @@ class PlayerActivity : Activity() {
             try {
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, "来 BiliSync 一起看 B 站吧！房间码 $room，点开链接自动加入：$link")
+                    val manual = if (hasPin) "进房口令 $passcode（手动输入填这一串即可）" else "房间码 $room"
+                    putExtra(Intent.EXTRA_TEXT, "来 BiliSync 一起看 B 站吧！$manual，点开链接自动加入：$link")
                 }
                 startActivity(Intent.createChooser(share, "分享房间邀请链接"))
             } catch (_: Exception) {
             }
         })
         sheet.add(actions)
-        sheet.footer("好友也可以在 App 首页输入房间码加入。")
+        sheet.footer(if (hasPin) "好友点链接一键进入；手动输入时填上面的进房口令即可，无需分开输两个码。"
+                     else "好友点链接一键进入，或在 App 首页输入房间码 $room 加入。")
         sheet.show()
     }
 

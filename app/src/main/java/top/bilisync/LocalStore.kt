@@ -35,6 +35,31 @@ object LocalStore {
     /** 房间码格式校验：双端生成的房间码均为 6 位大写字母或数字（安卓字母数字 / iOS 纯数字） */
     fun isValidRoomCode(raw: String): Boolean = Regex("^[A-Z0-9]{6}$").matches(normRoom(raw))
 
+    /** 进房密码（二重验证）总开关：默认开。关掉后新建房间不带 PIN，老房间仍可用已存 PIN */
+    fun requirePin(c: Context): Boolean = prefs(c).getBoolean("require_pin", true)
+    fun setRequirePin(c: Context, on: Boolean) { prefs(c).edit().putBoolean("require_pin", on).apply() }
+
+    /** 按房间码记住 4 位进房 PIN（成员从链接/口令获得后记住，下次进同房间免输） */
+    fun roomPin(c: Context, code: String): String =
+        prefs(c).getString("room_pin_${normRoom(code)}", "").orEmpty()
+    fun setRoomPin(c: Context, code: String, pin: String) {
+        if (code.isEmpty()) return
+        prefs(c).edit().putString("room_pin_${normRoom(code)}", pin).apply()
+    }
+
+    /** 生成 4 位数字进房 PIN */
+    fun genPin(): String = (1..4).map { kotlin.random.Random.nextInt(10).toString() }.joinToString("")
+
+    /** 真实 Syncplay 房间名：本机存有该房间 4 位 PIN 时用「房间码-PIN」，服务端原生房间隔离；
+     *  否则退回纯房间码（兼容开关关闭 / 老房间）。本地记录与 UI 始终用 6 位房间码。
+     *  注意：这里只看 PIN 是否存在，不依赖 requirePin 开关——开关只控制「建房是否生成 PIN」，
+     *  进别人房间始终按本机已存 PIN 拼房间名，避免成员误关开关导致进不去带 PIN 的房间。 */
+    fun makeSyncRoom(c: Context, code: String, pin: String = roomPin(c, code)): String {
+        val cd = normRoom(code)
+        val p = pin.trim()
+        return if (p.length == 4) "$cd-$p" else cd
+    }
+
     private const val PREF = "bilisync_local"
     private val gson = Gson()
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
