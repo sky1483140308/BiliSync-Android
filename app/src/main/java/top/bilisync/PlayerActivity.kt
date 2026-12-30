@@ -2249,44 +2249,47 @@ class PlayerActivity : Activity() {
         val passcode = if (pin.length == 4) "$room-$pin" else room
         val hasPin = pin.length == 4
         val sheet = IosSheet.create(this)
-        sheet.largeTitle("分享房间", "好友点开链接即可加入房间 $room 并同步播放。")
+        sheet.maxHeightRatio = 0.58f
+        sheet.largeTitle("分享房间", "好友点开链接即可加入并同步播放")
 
-        val codeCard = sheet.section()
-        codeCard.addView(Ios.tv(this, if (hasPin) "进房口令（房间码-进房码）" else "房间码", 13f, Ios.SECONDARY).apply {
+        // 口令 + 二维码合并为一张分组卡，间距/字体层级统一，整块口令可点击复制
+        val mainCard = sheet.section()
+        val passArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(16), dp(14), dp(16), dp(12))
+            isClickable = true
+            foreground = IosUi.ripple(this@PlayerActivity)
+            setOnClickListener {
+                copyTextToClipboard(passcode)
+                toast("进房口令 $passcode 已复制")
+            }
+        }
+        passArea.addView(Ios.tv(this, if (hasPin) "进房口令（点击复制）" else "房间码（点击复制）", 12.5f, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, dp(4))
         })
-        codeCard.addView(Ios.tv(this, passcode, 30f, Ios.LABEL, 2).apply {
+        passArea.addView(Ios.tv(this, passcode, 26f, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
-            letterSpacing = 0.08f
-            setPadding(0, 0, 0, dp(20))
+            letterSpacing = 0.06f
+            setPadding(0, dp(6), 0, 0)
         })
-
+        mainCard.addView(passArea)
+        mainCard.addView(Ios.hairline(this))
         try {
-            val qr: Bitmap = BiliLogin.renderQrBitmap(link, 420)
-            val qrCard = sheet.section()
-            qrCard.addView(ImageView(this).apply {
+            val qr: Bitmap = BiliLogin.renderQrBitmap(link, 320)
+            mainCard.addView(ImageView(this).apply {
                 setImageBitmap(qr)
-                layoutParams = LinearLayout.LayoutParams(dp(200), dp(200)).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(132), dp(132)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = dp(22); bottomMargin = dp(22)
+                    topMargin = dp(12); bottomMargin = dp(12)
                 }
             })
         } catch (_: Exception) {
         }
 
-        val linkCard = sheet.section()
-        val etLink = Ios.field(this, "邀请链接").apply {
-            setText(link)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-            isFocusable = false
-            setPadding(dp(16), dp(15), dp(16), dp(15))
-        }
-        Ios.addRow(linkCard, etLink, 0)
-
-        sheet.gap(20)
+        sheet.gap(12)
         val actions = Ios.card(this)
-        Ios.addRow(actions, Ios.cardTextButton(this, "复制链接") {
+        Ios.addRow(actions, Ios.cardTextButton(this, "复制邀请链接") {
             copyTextToClipboard(link)
             toast("房间邀请链接已复制，发给好友即可一起看")
         })
@@ -2302,7 +2305,7 @@ class PlayerActivity : Activity() {
             }
         })
         sheet.add(actions)
-        sheet.footer(if (hasPin) "好友点链接一键进入；手动输入时填上面的进房口令即可，无需分开输两个码。"
+        sheet.footer(if (hasPin) "手动输入时填上面的进房口令即可，无需分开输两个码。"
                      else "好友点链接一键进入，或在 App 首页输入房间码 $room 加入。")
         sheet.show()
     }

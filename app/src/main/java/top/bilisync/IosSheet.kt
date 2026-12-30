@@ -309,6 +309,8 @@ class IosSheet private constructor(private val act: Activity) {
     var onDismiss: (() -> Unit)? = null
     /** >0 时在平板(sw600dp)上限制最大宽度并水平居中，不拉伸至全屏宽；手机不受影响 */
     var maxWidthDp: Int = 0
+    /** 浮层最大高度占屏高比例（默认 0.62，短内容页可设 0.5 左右做到半屏） */
+    var maxHeightRatio: Float = 0.62f
 
     init {
         val c = act
@@ -499,9 +501,9 @@ class IosSheet private constructor(private val act: Activity) {
     }
 
     fun show(): IosSheet {
-        // 量内容定高：内容矮时包住内容，超过 62% 屏高则限高内部滚动（不全屏）
+        // 量内容定高：内容矮时包住内容，超过 maxHeightRatio 屏高则限高内部滚动（不全屏）
         val wm = act.resources.displayMetrics
-        val maxH = (wm.heightPixels * 0.62f).toInt()
+        val maxH = (wm.heightPixels * maxHeightRatio).toInt()
         val isTablet = act.resources.configuration.smallestScreenWidthDp >= 600
         val constrainWidth = maxWidthDp > 0 && isTablet
         val sheetW = if (constrainWidth) {
