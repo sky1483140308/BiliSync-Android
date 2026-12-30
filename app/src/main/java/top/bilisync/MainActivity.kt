@@ -64,6 +64,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -449,6 +452,7 @@ class MainActivity : Activity() {
         if (::meScroll.isInitialized) meScroll.visibility = if (idx == TAB_ME) View.VISIBLE else View.GONE
         if (::topNav.isInitialized) topNav.select(idx, notify = false)
         if (idx == TAB_SOURCES) refreshHistory()
+        if (idx == TAB_ME) checkForUpdates(manual = false)
     }
 
     /** 我的页：承载原设置面板全部条目（昵称/同步/代取链/房主确认/账号） */
@@ -563,11 +567,192 @@ class MainActivity : Activity() {
                 onClick = { showQuarkBrowser() }))
         })
 
-        root.addView(AppUi.tv(this, "BiliSync Clean · v0.48-clean.1", 12f, AppUi.TEXT3).apply {
+        root.addView(label("反馈与更新"))
+        root.addView(card { c ->
+            c.addView(meRow("日志反馈码",
+                subtitle = "报 Bug 时一键复制，自动隐藏 Cookie 等敏感信息",
+                value = "生成",
+                chevron = true,
+                onClick = { showFeedbackCodeSheet() }))
+            c.addView(meRow("检查更新",
+                subtitle = "前往 GitHub 发布页查看最新版本",
+                value = updateBadgeText(),
+                chevron = true,
+                onClick = { showUpdateSheet() }))
+        })
+
+        root.addView(AppUi.tv(this, "BiliSync Clean · v$APP_VERSION", 12f, AppUi.TEXT3).apply {
             gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(16))
         })
         return root
+    }
+
+    // ============ 反馈码 & 检测更新 ============
+
+    /** 日志反馈码：机型/版本/环境 + 最近脱敏日志，报 Bug 时直接复制给开发者 */
+    private fun buildFeedbackCode(): String {
+        val sb = StringBuilder()
+        sb.appendLine("【BiliSync 反馈码】")
+        sb.appendLine("版本: $APP_VERSION (code 48)")
+        sb.appendLine("设备: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+        sb.appendLine("时间: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
+        sb.appendLine("同步服: ${LocalStore.syncHost(this)}")
+        sb.appendLine("账号: ${if (BiliLogin.isLoggedIn(this)) "已登录" else "未登录"}${if (BiliLogin.isVip(this)) "·大会员" else ""}")
+        sb.appendLine("解码: ${if (softDecodeOnly()) "软解" else "硬解·拷贝"}")
+        sb.appendLine("--- 最近日志(已脱敏) ---")
+        val lines = ArrayList<String>()
+        for (name in listOf("player.log", "main.log")) {
+            val f = java.io.File(filesDir, name)
+            if (f.exists()) {
+                val tail = f.readLines().takeLast(40)
+                for (l in tail) lines.add("$name: ${sanitizeLogLine(l)}")
+            }
+        }
+        if (lines.isEmpty()) {
+            sb.appendLine("(暂无日志文件)")
+        } else {
+            lines.takeLast(70).forEach { sb.appendLine(it) }
+        }
+        sb.appendLine("--- END ---")
+        return sb.toString()
+    }
+
+    /** 脱敏：抹掉 Cookie / SESSDATA / 签名 / URL token 等敏感片段 */
+    private fun sanitizeLogLine(raw: String): String {
+        var s = raw
+        val rules = listOf(
+            Regex("(?i)(SESSDATA|bili_jct|DedeUserID|cookie|token|sign|auth_key|access_key|password|ptoken|stoken)[=:]\\s*[^&\\s,;\"]+") to "$1=***",
+            Regex("https?://[^\\s\"]+") to "<URL>",
+            Regex("\\b\\d{8,}\\b") to "<ID>"
+        )
+        for ((re, rep) in rules) s = re.replace(s, rep)
+        if (s.length > 240) s = s.substring(0, 240) + "…"
+        return s
+    }
+
+    private fun showFeedbackCodeSheet() {
+        val code = buildFeedbackCode()
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle("日志反馈码", "报 Bug 时复制这段码发给开发者，已自动隐藏登录凭据与直链。")
+        val card = sheet.section()
+        val tv = TextView(this).apply {
+            text = code
+            textSize = 11f
+            setTextColor(AppUi.TEXT1)
+            typeface = android.graphics.Typeface.MONOSPACE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            movementMethod = ScrollingMovementMethod()
+            maxLines = 12
+            isVerticalScrollBarEnabled = true
+            background = AppUi.rounded(this@MainActivity, AppUi.SURFACE2, 12)
+        }
+        Ios.addRow(card, tv, 0)
+        sheet.gap(16)
+        val actions = sheet.section()
+        Ios.addRow(actions, Ios.cardTextButton(this, "复制反馈码") {
+            copyToClipboard(code)
+            Toast.makeText(this, "反馈码已复制", Toast.LENGTH_SHORT).show()
+        })
+        Ios.addRow(actions, Ios.cardTextButton(this, "分享…") {
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, code)
+            }
+            startActivity(Intent.createChooser(share, "分享反馈码"))
+        })
+        sheet.footer("反馈码只包含设备信息与最近日志片段，不含播放链接、Cookie 或密码。")
+        sheet.show()
+    }
+
+    /** 版本比较：返回 >0 表示远端更新 */
+    private fun compareVersion(remote: String, local: String): Int {
+        fun nums(s: String) = Regex("\\d+").findAll(s).map { it.value.toIntOrNull() ?: 0 }.take(3).toList()
+        val a = nums(remote); val b = nums(local)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x - y
+        }
+        return 0
+    }
+
+    private fun updateBadgeText(): String {
+        val tag = getSharedPreferences("bilisync_ui", MODE_PRIVATE).getString(UPDATE_LATEST_TAG, "").orEmpty()
+        return when {
+            tag.isEmpty() -> "v$APP_VERSION"
+            compareVersion(tag, APP_VERSION) > 0 -> "发现新版本 $tag"
+            else -> "已是最新"
+        }
+    }
+
+    /** 自动检测更新：进入「我的」页时节流请求 GitHub Releases API */
+    private fun checkForUpdates(manual: Boolean) {
+        val sp = getSharedPreferences("bilisync_ui", MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!manual && now - sp.getLong(UPDATE_CHECK_KEY, 0L) < 6 * 3600_000L) return
+        sp.edit().putLong(UPDATE_CHECK_KEY, now).apply()
+        uiScope.launch {
+            val tag = withContext(Dispatchers.IO) {
+                try {
+                    val req = okhttp3.Request.Builder().url(LATEST_API)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "BiliSync-Android")
+                        .build()
+                    val resp = OkHttpClient.Builder()
+                        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+                        .newCall(req).execute().use { r ->
+                            if (!r.isSuccessful) return@withContext ""
+                            r.body?.string().orEmpty()
+                        }
+                    val obj = Gson().fromJson(resp, Map::class.java)
+                    (obj["tag_name"] as? String).orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            if (tag.isEmpty()) {
+                if (manual) Toast.makeText(this@MainActivity, "暂时无法获取版本信息（暂无发布或网络不可用）", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            sp.edit().putString(UPDATE_LATEST_TAG, tag).apply()
+            val hasNew = compareVersion(tag, APP_VERSION) > 0
+            if (manual) {
+                Toast.makeText(this@MainActivity, if (hasNew) "发现新版本 $tag" else "已是最新版本 v$APP_VERSION", Toast.LENGTH_SHORT).show()
+            } else if (hasNew) {
+                Toast.makeText(this@MainActivity, "发现新版本 $tag，到「我的 → 检查更新」查看", Toast.LENGTH_SHORT).show()
+            }
+            if (::meScroll.isInitialized && meScroll.visibility == View.VISIBLE) {
+                meScroll.removeAllViews()
+                meScroll.addView(buildMePage(), MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+    }
+
+    private fun showUpdateSheet() {
+        val tag = getSharedPreferences("bilisync_ui", MODE_PRIVATE).getString(UPDATE_LATEST_TAG, "").orEmpty()
+        val hasNew = tag.isNotEmpty() && compareVersion(tag, APP_VERSION) > 0
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle("检查更新", "当前版本 v$APP_VERSION")
+        val card = sheet.section("版本信息")
+        Ios.addRow(card, Ios.row(this, "当前版本", value = "v$APP_VERSION"))
+        Ios.addRow(card, Ios.row(this, "最新版本", value = if (tag.isEmpty()) "检查中…" else tag))
+        sheet.gap(16)
+        val actions = sheet.section()
+        Ios.addRow(actions, Ios.cardTextButton(this, "前往 GitHub 发布页") {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
+            } catch (_: Exception) {
+                Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+            }
+            sheet.dismiss()
+        })
+        Ios.addRow(actions, Ios.cardTextButton(this, "重新检查") {
+            sheet.dismiss()
+            checkForUpdates(manual = true)
+        })
+        sheet.footer(if (hasNew) "发现新版本 $tag，可在发布页下载安装。" else "发布页可查看历史版本与更新说明。")
+        sheet.show()
+        checkForUpdates(manual = true)
     }
 
     /** 软解偏好（持久化，与播放器 hwdec_soft_only 共用一个 key） */
@@ -3603,5 +3788,10 @@ class MainActivity : Activity() {
         const val TAB_ROOMS = 0
         const val TAB_SOURCES = 1
         const val TAB_ME = 2
+        const val APP_VERSION = "0.48-clean.1"
+        const val RELEASES_URL = "https://github.com/sky1483140308/BiliSync-Android/releases"
+        const val LATEST_API = "https://api.github.com/repos/sky1483140308/BiliSync-Android/releases/latest"
+        const val UPDATE_CHECK_KEY = "last_update_check_at"
+        const val UPDATE_LATEST_TAG = "latest_release_tag"
     }
 }
