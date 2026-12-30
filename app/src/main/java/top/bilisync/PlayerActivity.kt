@@ -384,6 +384,15 @@ class PlayerActivity : Activity() {
     private var inPip = false
     private var finishing = false
     private var loading = false
+    /** 进入 loading 的时刻：切 P / 换源解析有硬超时看门狗，防止长时间播放后 B 站风控/网络抖动
+     *  导致解析卡住、loading 永久为 true 屏蔽所有后续切 P 与 ticker 自动恢复（「切 P 一直缓冲无法切换」）。 */
+    private var loadingStartAt = 0L
+    /** 切 P 解析进行中的目标 P：解析卡住被看门狗打断时，按目标 P 重解析而不是退回旧 P */
+    private var pendingSwitchPage = 0
+    private fun setLoading(v: Boolean) {
+        loading = v
+        loadingStartAt = if (v) System.currentTimeMillis() else 0L
+    }
     /** 已加入房间但尚无片源（等待房主选片 / 自己点「更换视频」） */
     private var waitingForSource = false
     /** 正在跟随的远端片源（防止 List/Set 重复推送同一片源时并发解析两次） */
@@ -2686,7 +2695,7 @@ class PlayerActivity : Activity() {
             return
         }
         if (loading) return
-        loading = true
+        setLoading(true)
         errorMessage = null
         fileLog("loadSource page=$page start=$startPosMs autoPlay=$autoPlay")
         val cookie = BiliLogin.getCookie(this)
@@ -2697,13 +2706,13 @@ class PlayerActivity : Activity() {
                 val r = withContext(Dispatchers.IO) {
                     BiliParser.parse(bvid, page, wantQn, cookie, maxQn)
                 }
-                loading = false
+                setLoading(false)
                 res = r
                 bvid = r.bvid
                 pageIndex = page.coerceIn(1, r.pages.size)
                 applyResult(r, autoPlay, startPosMs)
             } catch (e: Exception) {
-                loading = false
+                setLoading(false)
                 fileLog("loadSource failed bvid=$bvid page=$page qn=$wantQn: ${e.javaClass.simpleName}: ${e.message}")
                 if (!isDestroyed) showError("解析/加载失败：${e.message}\n（点此重试）")
             }
@@ -2762,6 +2771,10 @@ class PlayerActivity : Activity() {
         val ck = r.httpCookie.ifEmpty { null }
         val ref = r.httpReferrer.ifEmpty { null }
         val ua = r.httpUserAgent.ifEmpty { null }
+        // 长时间播放后旧 DASH 流可能处于 reconnect=1 断流重连态（mpv 日志反复 curl retrying），
+        // 若直接 loadfile replace，旧 demuxer 的重连会拖住新文件加载，表现为「切 P 长时间缓冲」。
+        // 切源前显式 stop 清掉旧流与 pending，再加载新片源。
+        try { mpvView.stop() } catch (_: Exception) {}
         if (dash) {
             mpvView.play(r.videoUrl!!, r.audioUrl, startSec, paused = !autoPlay, speed = userSpeed.toDouble(),
                 referrer = ref, userAgent = ua, cookie = ck)
@@ -3622,7 +3635,7 @@ class PlayerActivity : Activity() {
             }
             // 沿用当前画质档位（如 4K），没有则默认最高 4K
             val prefer = r.quarkRes.ifEmpty { "4k" }
-            loading = true
+            setLoading(true)
             toast("正在切换到 ${part.name}…")
             uiScope.launch {
                 try {
@@ -3638,7 +3651,7 @@ class PlayerActivity : Activity() {
                         subFid = part.subFid, subName = part.subName,
                         quarkRes = link.resolution, quarkAvail = link.available
                     )
-                    loading = false
+                    setLoading(false)
                     res = nr
                     bvid = nr.bvid
                     pageIndex = target
@@ -3652,7 +3665,7 @@ class PlayerActivity : Activity() {
                     applyResult(nr, autoPlay = true, startPosMs = 0L)
                     if (isSyncOn()) reportLocal(true)
                 } catch (e: Exception) {
-                    loading = false
+                    setLoading(false)
                     fileLog("switchQuarkPart P$target failed: ${e.message}")
                     toast("切换到 ${part.name} 失败：${e.message}")
                 }
@@ -3674,7 +3687,9 @@ class PlayerActivity : Activity() {
         val cookie = BiliLogin.getCookie(this)
         val maxQn = BiliParser.Quality.maxQn(BiliLogin.isLoggedIn(this), BiliLogin.isVip(this))
         val wantQn = minOf(currentQn, maxQn)
-        loading = true
+        val gen = loadGen
+        pendingSwitchPage = target
+        setLoading(true)
         toast("正在切换到 P$target…")
         uiScope.launch {
             try {
@@ -3686,7 +3701,13 @@ class PlayerActivity : Activity() {
                         BiliParser.parse(bvid0, target, wantQn, cookie, maxQn)
                     }
                 }
-                loading = false
+                setLoading(false)
+                pendingSwitchPage = 0
+                // 看门狗/其他换源可能已抢先推进 loadGen，丢弃迟到的旧切 P 回包，避免覆盖当前片源
+                if (gen != loadGen || finishing) {
+                    fileLog("switchPage P$target stale drop gen=$gen cur=$loadGen")
+                    return@launch
+                }
                 pageIndex = target.coerceIn(1, nr.pages.size)
                 res = nr
                 bvid = nr.bvid
@@ -3694,9 +3715,10 @@ class PlayerActivity : Activity() {
                 PlayBridge.page = pageIndex
                 applyResult(nr, autoPlay = true, startPosMs = 0L)
             } catch (e: Exception) {
-                loading = false
+                setLoading(false)
+                pendingSwitchPage = 0
                 fileLog("switchPage P$target failed: ${e.javaClass.simpleName}: ${e.message}")
-                toast("切换 P$target 失败：${e.message ?: "解析失败"}，请重试")
+                if (gen == loadGen && !finishing) toast("切换 P$target 失败：${e.message ?: "解析失败"}，请重试")
             }
         }
     }
@@ -3709,14 +3731,19 @@ class PlayerActivity : Activity() {
         val cookie = BiliLogin.getCookie(this)
         val maxQn = BiliParser.Quality.maxQn(BiliLogin.isLoggedIn(this), BiliLogin.isVip(this))
         val wantQn = minOf(currentQn, maxQn)
-        loading = true
+        val gen = loadGen
+        setLoading(true)
         toast("正在切换到第 ${ep.index} 集…")
         uiScope.launch {
             try {
                 val nr = withContext(Dispatchers.IO) {
                     BiliParser.parse(ep.bvid, 1, wantQn, cookie, maxQn)
                 }
-                loading = false
+                setLoading(false)
+                if (gen != loadGen || finishing) {
+                    fileLog("switchSeasonEpisode idx=$target stale drop gen=$gen cur=$loadGen")
+                    return@launch
+                }
                 res = nr
                 bvid = nr.bvid
                 pageIndex = 1
@@ -3724,9 +3751,9 @@ class PlayerActivity : Activity() {
                 PlayBridge.page = pageIndex
                 applyResult(nr, autoPlay = true, startPosMs = 0L)
             } catch (e: Exception) {
-                loading = false
+                setLoading(false)
                 fileLog("switchSeasonEpisode idx=$target bvid=${ep.bvid} failed: ${e.javaClass.simpleName}: ${e.message}")
-                toast("切换第 ${ep.index} 集失败：${e.message ?: "解析失败"}，请重试")
+                if (gen == loadGen && !finishing) toast("切换第 ${ep.index} 集失败：${e.message ?: "解析失败"}，请重试")
             }
         }
     }
@@ -3782,7 +3809,7 @@ class PlayerActivity : Activity() {
         }
         val keepPos = posMs
         val wasPlaying = !pauseFlag && !pausedByUser
-        loading = true
+        setLoading(true)
         toast("正在切换到 ${if (prefer == "raw") "原文件（源码流）" else QuarkParser.resolutionLabel(prefer)}…")
         uiScope.launch {
             try {
@@ -3795,12 +3822,12 @@ class PlayerActivity : Activity() {
                     quarkAvail = (r.quarkAvail + link.available + "raw").distinct()
                         .sortedBy { QuarkParser.resolutionRank(it) }
                 )
-                loading = false
-                res = nr
-                bvid = nr.bvid
-                PlayBridge.result = nr
-                PlayBridge.page = pageIndex
-                suppressReport = false
+                                    setLoading(false)
+                    res = nr
+                    bvid = nr.bvid
+                    PlayBridge.result = nr
+                    PlayBridge.page = pageIndex
+                    suppressReport = false
                 fileLog("switchQuarkQuality prefer=$prefer got=${link.resolution} avail=${link.available} " +
                     "pos=$keepPos playing=$wasPlaying pages=${nr.pages.size}")
                 applyResult(nr, autoPlay = wasPlaying, startPosMs = keepPos)
@@ -3812,7 +3839,7 @@ class PlayerActivity : Activity() {
                     toast("${QuarkParser.resolutionLabel(prefer)} 暂未就绪，实际使用 ${QuarkParser.resolutionLabel(link.resolution)}")
                 }
             } catch (e: Exception) {
-                loading = false
+                setLoading(false)
                 fileLog("switchQuarkQuality prefer=$prefer failed: ${e.message}")
                 toast("夸克画质切换失败：${e.message}")
             }
@@ -4770,7 +4797,7 @@ class PlayerActivity : Activity() {
     }
 
     // ==================== 容错续播 ====================
-    private fun recover(reason: String) {
+    private fun recover(reason: String, targetPage: Int = 0) {
         val now = System.currentTimeMillis()
         if (now - lastRecoverAt < 1500) return
         lastRecoverAt = now
@@ -4812,7 +4839,10 @@ class PlayerActivity : Activity() {
             PlayBridge.directLink = null
             fileLog("recover: clear stale direct link, fallback to self parse")
         }
-        loadSource(pageIndex, startPosMs = pos, autoPlay = true)
+        // 切 P 解析卡住被看门狗打断时按目标 P 重解析，避免退回旧 P
+        val page = if (targetPage > 0) targetPage else pageIndex
+        val startPos = if (targetPage > 0) 0L else pos
+        loadSource(page, startPosMs = startPos, autoPlay = true)
     }
 
     // ==================== 弹幕 ====================
@@ -4869,6 +4899,19 @@ class PlayerActivity : Activity() {
             val stallTimeoutMs = if (isQuark) 25_000L else 12_000L
             val cacheTimeoutMs = if (isQuark) 15_000L else 6_000L
             val blackTimeoutMs = if (isQuark) 10_000L else 3_000L
+            // 切 P / 换源解析看门狗：长时间播放后 B 站风控/网络抖动可能让 parsePage/parse 卡住，
+            // 一旦 loading 永久为 true，所有后续切 P 与 ticker 自愈都会被屏蔽（「长时间缓冲无法切换」）。
+            // 超时强制解锁并自增 loadGen 作废在途回包，再触发 recover 重新解析，打破死锁。
+            val parseWatchdogMs = if (isQuark) 40_000L else 20_000L
+            if (loading && loadingStartAt > 0 && System.currentTimeMillis() - loadingStartAt > parseWatchdogMs) {
+                val targetPage = pendingSwitchPage
+                pendingSwitchPage = 0
+                fileLog("parse watchdog fired after ${System.currentTimeMillis() - loadingStartAt}ms, targetPage=$targetPage, force unlock + recover")
+                setLoading(false)
+                loadGen++
+                toast("切换/解析超时，正在重新加载…")
+                recover("解析超时", targetPage = targetPage)
+            }
             // 加载超时（仍未 file-loaded）：重新解析换节点
             if (!fileLoaded && !loading && loadStartAt > 0 &&
                 System.currentTimeMillis() - loadStartAt > loadTimeoutMs
@@ -5270,7 +5313,7 @@ class PlayerActivity : Activity() {
             PlayBridge.currentFileId = ""
             fileLoaded = false
             loadGen++
-            loading = false
+            setLoading(false)
             try { mpvView.stop() } catch (_: Exception) {}
             clearCommentOverlay()
             refreshRoomUi()
