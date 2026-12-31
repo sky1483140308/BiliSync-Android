@@ -40,6 +40,7 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -377,6 +378,11 @@ class PlayerActivity : Activity() {
     private var uiPrefs: android.content.SharedPreferences? = null
     private var danmakuCid = -1L
     private var videoDurationMs = 0L
+    /** 夸克匹配弹幕当前状态（用于弹幕入口浮层显示匹配信息 / 时间偏移） */
+    private var danmakuMatchState: LocalStore.DanmakuMatchState? = null
+    private var danmakuMatchLabel: String = ""
+    /** 全屏弹幕右侧悬浮框（单实例，页内替换，绝不叠加） */
+    private var dmPanel: IosFloatPanel? = null
 
     private var controlsVisible = true
     /** 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，仅中央悬浮锁按钮可解锁 */
@@ -483,6 +489,8 @@ class PlayerActivity : Activity() {
     private var fullscreenMode = false
     private var recoverCount = 0
     private var lastRecoverAt = 0L
+    /** 主动 stop 换源后，mpv 会为旧文件补发 END_FILE；此时间点前的 END_FILE 不算新片源加载失败 */
+    @Volatile private var ignoreEndFileUntil = 0L
 
     // 视图
     private lateinit var root: FrameLayout
@@ -2666,6 +2674,8 @@ class PlayerActivity : Activity() {
     private fun onFileEnded() {
         updatePlayIcon()
         if (finishing) return
+        // 主动 stop 换源触发的旧文件 END_FILE：不是新片源失败，直接忽略
+        if (System.currentTimeMillis() < ignoreEndFileUntil) return
         if (eofReached) {
             // 正常播完
             showControls(autoHide = false)
@@ -2784,6 +2794,10 @@ class PlayerActivity : Activity() {
         // 长时间播放后旧 DASH 流可能处于 reconnect=1 断流重连态（mpv 日志反复 curl retrying），
         // 若直接 loadfile replace，旧 demuxer 的重连会拖住新文件加载，表现为「切 P 长时间缓冲」。
         // 切源前显式 stop 清掉旧流与 pending，再加载新片源。
+        // 注意：stop 会让 mpv 为旧文件补发 END_FILE，必须屏蔽这段窗口，否则 8 秒后会把
+        // 「大文件（如 Remux 的 moov 头几十 MB、要下载几十秒才 file-loaded）还在读头」误判失败并 recover，
+        // 每次 recover 又重新下载头部，形成永远卡在缓冲的循环。
+        ignoreEndFileUntil = System.currentTimeMillis() + 2000
         try { mpvView.stop() } catch (_: Exception) {}
         if (dash) {
             mpvView.play(r.videoUrl!!, r.audioUrl, startSec, paused = !autoPlay, speed = userSpeed.toDouble(),
@@ -2798,9 +2812,12 @@ class PlayerActivity : Activity() {
         updateInfoUi(r)
         // 切视频（含夸克/无弹幕片源）一律先清空上一部视频的弹幕，避免旧弹幕残留无法关闭
         danmakuView.clearItems()
+        danmakuView.timeOffsetMs = 0L
         danmakuCid = -1L
         danmakuTotal = -1
-        if (!r.isQuark) loadDanmaku(r)
+        danmakuMatchState = null
+        danmakuMatchLabel = ""
+        if (r.isQuark) loadMatchedDanmaku(r) else loadDanmaku(r)
         showControls(autoHide = autoPlay)
         // 同步：片源变化（切 P / 换视频）→ Set.file；用户操作驱动的加载才上报
         val fileId = if (r.isQuark) "quark|${r.sourceFid}" else "bili|${r.bvid}|${r.cid}"
@@ -2918,7 +2935,7 @@ class PlayerActivity : Activity() {
                 tvParts.visibility = if (multi) View.VISIBLE else View.GONE
             }
         }
-        btnDanmaku.alpha = if (!r.isQuark && danmakuOn) 1f else 0.35f
+        btnDanmaku.alpha = if (danmakuOn) 1f else 0.35f
         btnResync.alpha = if (room.isNotEmpty() && isSyncOn()) 1f else 0.35f
         btnSpeed.text = "${PlayerUi.speedText(userSpeed)}x"
         btnSpeed.setTextColor(if (Math.abs(userSpeed - 1f) < 0.01f) Color.WHITE else AppUi.PRIMARY)
@@ -3488,42 +3505,43 @@ class PlayerActivity : Activity() {
         toast(if (key.isEmpty()) "字幕已关闭" else "字幕：$label")
     }
 
-    /** 底部「字幕」按钮：字幕轨选择（关闭 / B 站 CC·AI / 网盘外挂 / 内嵌字幕）+ 字号调节 */
+    /** 底部「字幕」按钮：字幕轨选择（关闭 / B 站 CC·AI / 网盘外挂 / 内嵌字幕）+ 字号调节。
+     *  全屏态走 M3 Side Sheets 右侧悬浮小窗（与弹幕控件共用同一 IosFloatPanel 单浮层栈，绝不叠加）：
+     *  横屏贴右侧栏、竖屏底部 sheet，右上角圆形 X 关闭，字阶统一引用 Ios.Type / Ios.Grid。 */
     private fun showSubtitlePanel() {
         val entries = currentSubEntries()
-        val sheet = IosSheet.create(this)
-        sheet.largeTitle("字幕")
+        val p = danmakuFloatPanel()
 
-        // 字号调节（对齐 iOS 单行紧凑布局）：字号 · A− [滑杆] A+ · 16sp，12~32sp 实时生效
-        val fontCard = sheet.section(null)
-        val fontRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        fun chip(label: String) = Ios.tv(this, label, 14f, Ios.LABEL, 2).apply {
+        // 字号调节（单行紧凑布局）：字号 · A− [滑杆] A+ · 16sp，12~32sp 实时生效
+        fun chip(label: String) = Ios.tv(this, label, Ios.Type.SUB, IosFloatPanel.TEXT, 2).apply {
             gravity = Gravity.CENTER
             setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {
-                setColor(0xFF2C2C2E.toInt()); cornerRadius = dp(7).toFloat()
+                setColor(IosFloatPanel.BAR_BG)
+                cornerRadius = Ios.dpf(this@PlayerActivity, IosFloatPanel.RADIUS_CTRL).toFloat()
             }
         }
-        val tvLabel = Ios.tv(this, "字号", 15f, Ios.SECONDARY, 2)
+        val tvLabel = Ios.tv(this, "字号", Ios.Type.BODY, IosFloatPanel.SUB, 2)
         val btnMinus = chip("A−")
         val btnPlus = chip("A+")
-        val sbFont = IosUi.seekBar(this).apply { max = 20 } // progress 0..20 → 12..32sp
-        val tvSize = Ios.tv(this, "${subtitleFontSize.toInt()}sp", 14f, Ios.BLUE, 2).apply {
+        val sbFont = p.cleanSeekBar().apply { max = 20 } // progress 0..20 → 12..32sp
+        val tvSize = Ios.tv(this, "${subtitleFontSize.toInt()}sp", Ios.Type.SUB, IosFloatPanel.SELECTED_BG, 2).apply {
             gravity = Gravity.CENTER
         }
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             gravity = Gravity.CENTER_VERTICAL
         }
-        fontRow.addView(tvLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
-        fontRow.addView(btnMinus)
-        fontRow.addView(sbFont, lp.apply { leftMargin = dp(10); rightMargin = dp(10) })
-        fontRow.addView(btnPlus)
-        fontRow.addView(tvSize, LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
-        fontCard.addView(fontRow)
+        val fontRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(Ios.Grid.ROW_H)
+            setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
+            addView(tvLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
+            addView(btnMinus)
+            addView(sbFont, lp.apply { leftMargin = dp(10); rightMargin = dp(10) })
+            addView(btnPlus)
+            addView(tvSize, LinearLayout.LayoutParams(dp(46), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(10) })
+        }
 
         fun refreshSize() {
             sbFont.progress = (subtitleFontSize.toInt() - 12).coerceIn(0, 20)
@@ -3542,23 +3560,37 @@ class PlayerActivity : Activity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        if (entries.isEmpty()) {
-            sheet.footer("该视频暂无字幕（B 站 CC / 网盘外挂 / 内嵌字幕均未找到）；字号对已有字幕生效")
-            sheet.show()
-            return
-        }
-        val trackCard = sheet.section("字幕轨")
-        val labels = ArrayList<String>().apply { add("关闭"); entries.forEach { add(it.second) } }
-        val curIdx = if (subtitleLan.isEmpty()) 0 else (entries.indexOfFirst { it.first == subtitleLan } + 1).coerceAtLeast(0)
-        labels.forEachIndexed { i, label ->
-            val trailing = if (i == curIdx) Ios.tv(this, "✓", 18f, Ios.BLUE, 2) else null
-            val row = Ios.row(this, label, trailing = trailing) {
-                sheet.dismiss()
-                if (i == 0) selectSubtitle("") else entries.getOrNull(i - 1)?.let { selectSubtitle(it.first) }
+        p.showPage("字幕") {
+            val fontCard = card()
+            fontCard.addView(fontRow)
+            body.addView(fontCard)
+            if (entries.isEmpty()) {
+                body.addView(Ios.tv(this@PlayerActivity,
+                    "该视频暂无字幕（B 站 CC / 网盘外挂 / 内嵌字幕均未找到）；字号对已有字幕生效",
+                    Ios.Type.CAPTION, IosFloatPanel.SUB).apply {
+                    setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
+                })
+            } else {
+                body.addView(Ios.tv(this@PlayerActivity, "字幕轨",
+                    Ios.Type.CAPTION, IosFloatPanel.SUB).apply {
+                    setPadding(dp(Ios.Grid.PAD_X + 4), dp(12), dp(Ios.Grid.PAD_X), dp(4))
+                })
+                val trackCard = card()
+                val labels = ArrayList<String>().apply { add("关闭"); entries.forEach { add(it.second) } }
+                val curIdx = if (subtitleLan.isEmpty()) 0 else (entries.indexOfFirst { it.first == subtitleLan } + 1).coerceAtLeast(0)
+                labels.forEachIndexed { i, label ->
+                    val trailing = if (i == curIdx)
+                        Ios.tv(this@PlayerActivity, "✓", Ios.Type.BODY, IosFloatPanel.SELECTED_BG, 2)
+                    else null
+                    val row = row(label, trailing = trailing) {
+                        p.dismiss()
+                        if (i == 0) selectSubtitle("") else entries.getOrNull(i - 1)?.let { selectSubtitle(it.first) }
+                    }
+                    addRow(trackCard, row)
+                }
+                body.addView(trackCard)
             }
-            Ios.addRow(trackCard, row)
         }
-        sheet.show()
     }
 
     /** 按当前播放进度二分查找字幕文本并刷新叠加层 */
@@ -3949,198 +3981,428 @@ class PlayerActivity : Activity() {
      *  控件：分段按钮/开关垂直居中、右边缘距弹窗右 16dp；滑块占满剩余宽度、左右 16dp
      *  平板(sw600dp)：maxWidthDp 限制最大宽度并水平居中，不拉伸全屏
      */
+    /** 获取唯一弹幕右侧悬浮框（单实例，页内替换，绝不叠加） */
+    private fun danmakuFloatPanel(): IosFloatPanel {
+        if (dmPanel == null) dmPanel = IosFloatPanel.create(this)
+        return dmPanel!!
+    }
+
+    /** 参考图一：弹幕入口，右侧悬浮 Clean UI 框，按内容包高并垂直居中 */
     private fun showDanmakuPanel() {
-        val ctx = this
-        val sheet = IosSheet.create(this)
-        sheet.setNavTitle("弹幕")
-        sheet.maxWidthDp = 560
+        val p = danmakuFloatPanel()
+        val sw = p.cleanSwitch(danmakuOn)
+        sw.onChanged = { on -> if (on != danmakuOn) toggleDanmaku() }
 
-        // MD3 颜色 token（明亮/暗色自动适配）
-        val onSurface = Ios.LABEL
-        val onSurfaceVariant = Ios.SUBTITLE
-        val PAD = 16          // 全局 8dp 网格基准：左右统一 16dp
-        val ROW_H = 56        // 选项行高（48-56dp 无障碍标准）
-
-        // 统一内容容器：左右各 16dp，所有左侧文字沿这条基准线严格对齐
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(PAD), 0, dp(PAD), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
+        val status = when {
+            danmakuTotal > 0 -> danmakuMatchLabel.ifBlank { "已加载 $danmakuTotal 条弹幕" }
+            danmakuMatchLabel.isNotBlank() -> danmakuMatchLabel
+            danmakuTotal == 0 -> "未找到匹配，请尝试手动搜索"
+            else -> "弹幕匹配中…"
         }
-        sheet.add(content)
 
-        // 页面主标题 20sp Medium OnSurface
-        content.addView(Ios.tv(this, "弹幕", 20f, onSurface, 1).apply {
-            setPadding(0, dp(8), 0, 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        })
-        // 辅助说明 12sp Regular OnSurfaceVariant
-        val tvCount = Ios.tv(this, "", 12f, onSurfaceVariant).apply {
-            setPadding(0, dp(8), 0, 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        content.addView(tvCount)
-
-        // 分组标题 14sp Regular OnSurfaceVariant：距上组 24dp、距下方内容 8dp
-        fun sectionHeader(text: String) = Ios.tv(this, text, 14f, onSurfaceVariant, 0).apply {
-            setPadding(0, dp(24), 0, dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        // 选项行：左侧标签 16sp OnSurface（+可选 12sp 辅助说明），右侧控件垂直居中并贴右 16dp
-        fun optionRow(label: String, subtitle: String? = null, trailing: View? = null): LinearLayout {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ROW_H)
-                )
-            }
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            col.addView(Ios.tv(this, label, 16f, onSurface, 0))
-            if (subtitle != null) col.addView(Ios.tv(this, subtitle, 12f, onSurfaceVariant, 0).apply {
-                setPadding(0, dp(2), 0, 0)
+        p.showPage("弹幕") {
+            val card = card()
+            addRow(card, row("启用弹幕", titleSize = Ios.Type.TITLE, trailing = sw))
+            addRow(card, row("搜索弹幕", leadingGlyph = "search", chevron = true) { showDanmakuSearchSheet() })
+            addRow(card, row("显示设置", leadingGlyph = "settings", chevron = true) { showDanmakuDisplaySheet() })
+            body.addView(card)
+            body.addView(Ios.tv(this@PlayerActivity, status, Ios.Type.SUB, IosFloatPanel.SUB).apply {
+                setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
             })
-            row.addView(col)
-            // 保留尾部控件自身 layoutParams（分段按钮需固定宽度，否则内部 weight 均分塌缩折行）
-            if (trailing != null) row.addView(trailing)
-            return row
         }
-        fun divider() = View(this).apply {
-            setBackgroundColor(Ios.SEP)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, Ios.dpf(ctx, 0.5f))
-            )
-        }
+    }
 
+    /** 显示设置：Clean UI 右侧悬浮框，单卡 + 发丝分隔线，紧凑有序、统一字阶 */
+    private fun showDanmakuDisplaySheet() {
+        val p = danmakuFloatPanel()
         var refreshing = false
         val covOpts = floatArrayOf(0.2f, 0.5f, 1.0f)
-        val covSeg = IosUi.SegmentedControl(this, listOf(0 to "20%", 1 to "50%", 2 to "全屏")).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(196), dp(40))
-        }
-        val reserveSwitch = IosSwitch(this)
-        val showSwitch = IosSwitch(this)
+        val covSeg = p.segmented(listOf("20%", "50%", "全屏"), 160)
+        val reserveSw = p.cleanSwitch(danmakuBottomReserve)
+        val showSw = p.cleanSwitch(danmakuOn)
         val fontOpts = floatArrayOf(0.8f, 1.0f, 1.3f, 1.55f)
-        val fontSeg = IosUi.SegmentedControl(this, listOf(0 to "小", 1 to "标准", 2 to "大", 3 to "特大")).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(220), dp(40))
-        }
-        val tvFontSize = Ios.tv(this, "", 14f, onSurfaceVariant)
-        val sbFont = IosUi.seekBar(this).apply { max = 20 }
+        val fontSeg = p.segmented(listOf("小", "标准", "大", "特大"), 200)
         fun spToScale(sp: Int) = (sp / 14f).coerceIn(0.65f, 2.0f)
         fun scaleToSp(s: Float) = Math.round(s * 14f).coerceIn(10, 30)
+        val tvSp = Ios.tv(this, "", Ios.Type.SUB, IosFloatPanel.SUB)
+        val sbFont = p.cleanSeekBar().apply { max = 20 }
+        val offsetSec = danmakuMatchState?.offsetSec ?: 0
+        val hasMatch = danmakuMatchState != null
+        val tvOff = Ios.tv(this, "${if (offsetSec > 0) "+" else ""}${offsetSec}s", Ios.Type.SUB, IosFloatPanel.SUB)
+        val sbOff = p.cleanSeekBar().apply { max = 40; progress = offsetSec + 20 }
 
-        content.addView(sectionHeader("显示区域"))
-        content.addView(optionRow("弹幕范围", trailing = covSeg))
-        content.addView(divider())
-        content.addView(optionRow("避让底部字幕", subtitle = "弹幕不会压住底部字幕", trailing = reserveSwitch))
+        fun sliderRow(label: String, valueTv: TextView, bar: SeekBar): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                minimumHeight = dp(Ios.Grid.ROW_H)
+                setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
+                val head = LinearLayout(this@PlayerActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                head.addView(Ios.tv(this@PlayerActivity, label, Ios.Type.BODY, IosFloatPanel.TEXT),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                head.addView(valueTv)
+                addView(head)
+                addView(bar, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) })
+            }
 
-        content.addView(sectionHeader("字体"))
-        content.addView(optionRow("字号", trailing = fontSeg))
-        content.addView(divider())
-        // 精细调节：标签行 48dp，滑块占满剩余宽度（内容容器已留左右 16dp）
-        val sliderHead = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
-            )
+        p.showPage("显示设置") {
+            val card = card()
+            addRow(card, row("弹幕范围", trailing = covSeg))
+            addRow(card, row("避让底部字幕", subtitle = "弹幕不会压住底部字幕", trailing = reserveSw))
+            addRow(card, row("字号", trailing = fontSeg))
+            addRow(card, sliderRow("精细调节", tvSp, sbFont))
+            if (hasMatch) addRow(card, sliderRow("弹幕时间偏移", tvOff, sbOff))
+            addRow(card, row("显示弹幕", trailing = showSw))
+            body.addView(card)
         }
-        sliderHead.addView(Ios.tv(this, "精细调节", 16f, onSurface, 0),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        sliderHead.addView(tvFontSize)
-        content.addView(sliderHead)
-        content.addView(sbFont, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8); gravity = Gravity.CENTER_VERTICAL })
-
-        content.addView(sectionHeader("显示"))
-        content.addView(optionRow("显示弹幕", trailing = showSwitch))
 
         fun refresh() {
             refreshing = true
-            tvCount.text = when {
-                danmakuTotal > 0 -> "本视频共 $danmakuTotal 条弹幕"
-                danmakuTotal == 0 -> "本视频暂无弹幕"
-                else -> "弹幕加载中…"
-            }
-            val covIdx = if (!danmakuOn) -1 else covOpts.indexOfFirst { Math.abs(it - danmakuCoverage) < 0.05f }
-            if (covIdx >= 0) covSeg.select(covIdx)
-            reserveSwitch.setChecked(danmakuBottomReserve)
+            val covIdx = covOpts.indexOfFirst { Math.abs(it - danmakuCoverage) < 0.05f }
+            if (covIdx >= 0) covSeg.select(covIdx, fire = false)
             val fontIdx = fontOpts.indexOfFirst { Math.abs(it - danmakuFontScale) < 0.08f }
-            if (fontIdx >= 0) fontSeg.select(fontIdx)
-            val curSp = scaleToSp(danmakuFontScale)
-            sbFont.progress = (curSp - 10).coerceIn(0, 20)
-            tvFontSize.text = "${curSp}sp"
-            showSwitch.setChecked(danmakuOn)
+            if (fontIdx >= 0) fontSeg.select(fontIdx, fire = false)
+            val sp = scaleToSp(danmakuFontScale)
+            sbFont.progress = (sp - 10).coerceIn(0, 20)
+            tvSp.text = "${10 + sbFont.progress}sp"
+            reserveSw.setChecked(danmakuBottomReserve)
+            showSw.setChecked(danmakuOn)
             refreshing = false
         }
-
-        covSeg.onSelect = { _, idx ->
-            if (!refreshing) {
-                setDanmakuCoverage(covOpts[idx])
-                refresh()
-            }
-        }
-        fontSeg.onSelect = { _, idx ->
-            if (!refreshing) {
-                setDanmakuFontScale(fontOpts[idx])
-                refresh()
-            }
-        }
-        reserveSwitch.onChanged = { on ->
-            if (!refreshing && on != danmakuBottomReserve) {
-                toggleDanmakuBottomReserve()
-                refresh()
-            }
-        }
-        showSwitch.onChanged = { on ->
-            if (!refreshing && on != danmakuOn) {
-                toggleDanmaku()
-                refresh()
-            }
-        }
+        covSeg.onSelect = { idx -> if (!refreshing) { setDanmakuCoverage(covOpts[idx]); refresh() } }
+        fontSeg.onSelect = { idx -> if (!refreshing) { setDanmakuFontScale(fontOpts[idx]); refresh() } }
+        reserveSw.onChanged = { on -> if (!refreshing && on != danmakuBottomReserve) { toggleDanmakuBottomReserve(); refresh() } }
+        showSw.onChanged = { on -> if (!refreshing && on != danmakuOn) { toggleDanmaku(); refresh() } }
         sbFont.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val sp = 10 + progress
-                tvFontSize.text = "${sp}sp"
+                tvSp.text = "${sp}sp"
                 if (!fromUser || refreshing) return
                 danmakuFontScale = spToScale(sp)
                 danmakuView.setFontScale(danmakuFontScale)
-                if (!danmakuOn) {
-                    danmakuOn = true
-                    danmakuView.visibility = View.VISIBLE
-                    showSwitch.setChecked(true)
-                }
+                if (!danmakuOn) { danmakuOn = true; danmakuView.visibility = View.VISIBLE; showSw.setChecked(true) }
             }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                if (!danmakuOn) {
-                    danmakuOn = true
-                    danmakuView.visibility = View.VISIBLE
-                    showSwitch.setChecked(true)
-                }
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                if (!danmakuOn) { danmakuOn = true; danmakuView.visibility = View.VISIBLE; showSw.setChecked(true) }
             }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                val sp = 10 + (seekBar?.progress ?: 0)
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                val sp = 10 + (bar?.progress ?: 0)
                 uiPrefs?.edit()?.putFloat("danmaku_font_scale", danmakuFontScale)?.apply()
                 res?.let { updateInfoUi(it) }
                 toast("弹幕字号：${sp}sp")
                 showControls(autoHide = !pauseFlag)
             }
         })
+        if (hasMatch) sbOff.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val sec = progress - 20
+                tvOff.text = "${if (sec > 0) "+" else ""}${sec}s"
+                if (!fromUser || refreshing) return
+                applyOffsetNow(sec)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {
+                val sec = (bar?.progress ?: 20) - 20
+                val st = danmakuMatchState
+                val r = res
+                if (st != null && r != null) {
+                    val part = r.pages.getOrNull(pageIndex - 1)?.part.orEmpty()
+                    LocalStore.setDanmakuMatchState(this@PlayerActivity, r.title, pageIndex, part,
+                        st.copy(offsetSec = sec))
+                }
+                toast("弹幕时间偏移：${if (sec > 0) "+" else ""}${sec}s")
+                showControls(autoHide = !pauseFlag)
+            }
+        })
         refresh()
-        sheet.show()
+    }
+
+    /** 修改时间偏移：用已缓存的原始弹幕立即重算时间轴，不重新联网 */
+    private fun applyOffsetNow(sec: Int) {
+        val st = danmakuMatchState ?: return
+        danmakuMatchState = st.copy(offsetSec = sec)
+        danmakuView.timeOffsetMs = sec * 1000L
+        danmakuView.reprocess()
+        danmakuView.setPosition(posMs)
+    }
+
+    /**
+     * 搜索弹幕（参考图二）：搜索框、弹幕源标签 pills、作品结果卡片。
+     * 与弹幕入口/显示设置共用同一个右侧悬浮框，点进下一级旧页立即退出。
+     */
+    private fun showDanmakuSearchSheet(initialKeyword: String = "") {
+        val p = danmakuFloatPanel()
+
+        val r = res
+        val suggested = initialKeyword.ifBlank {
+            val t = r?.title.orEmpty()
+            val cleaned = DanmakuMatch.cleanKeyword(t)
+            if (cleaned.length >= 2) cleaned else DanmakuMatch.cleanKeyword(r?.pages?.getOrNull(pageIndex - 1)?.part.orEmpty())
+        }
+
+        // 搜索框（圆角输入框 + 放大镜），8dp 网格 + 48dp 点击区
+        val searchCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(IosFloatPanel.BAR_BG)
+                cornerRadius = Ios.dpf(this@PlayerActivity, IosFloatPanel.RADIUS_CARD).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(IosFloatPanel.TOUCH)
+            ).apply { leftMargin = dp(Ios.Grid.PAD_X); rightMargin = dp(Ios.Grid.PAD_X) }
+        }
+        val et = EditText(this).apply {
+            setText(suggested)
+            setTextColor(Ios.LABEL)
+            setHintTextColor(Ios.TERTIARY)
+            hint = "输入片名搜索弹幕"
+            textSize = Ios.Type.BODY
+            background = null
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(Ios.Grid.PAD_X), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        val btnGo = ImageView(this).apply {
+            setImageDrawable(GlyphDrawable("search", Ios.SUBTITLE, dp(22).toFloat()))
+            layoutParams = LinearLayout.LayoutParams(dp(IosFloatPanel.TOUCH), dp(IosFloatPanel.TOUCH))
+            isClickable = true
+            foreground = IosUi.ripple(this@PlayerActivity)
+        }
+        searchCard.addView(et)
+        searchCard.addView(btnGo)
+
+        // 弹幕源标签 pills（DanDanPlay / 御坂弹幕 / B站搜索 等按本机配置动态）
+        val sources = DanmakuMatch.enabledSources(this)
+        var selected: DanmakuMatch.Source? = sources.firstOrNull()
+        val pillRow = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val pillWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(Ios.Grid.PAD_X), 0, dp(Ios.Grid.PAD_X), 0)
+        }
+        pillRow.addView(pillWrap)
+
+        val resultHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+
+        p.showPage("搜索弹幕") {
+            body.addView(searchCard)
+            body.addView(pillRow)
+            body.addView(resultHost)
+        }
+
+        fun redrawPills() {
+            pillWrap.removeAllViews()
+            sources.forEach { s ->
+                pillWrap.addView(p.pill(s.name, selected?.id == s.id) {
+                    selected = s
+                    redrawPills()
+                    doDanmakuSearch(et.text.toString().trim(), s, resultHost)
+                })
+            }
+        }
+        fun runSearch() {
+            val kw = et.text.toString().trim()
+            val s = selected ?: return
+            if (kw.isEmpty()) { toast("请输入片名"); return }
+            doDanmakuSearch(kw, s, resultHost)
+        }
+        btnGo.setOnClickListener { runSearch() }
+        et.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) { runSearch(); true } else false
+        }
+        redrawPills()
+        if (suggested.length >= 2) {
+            et.post { doDanmakuSearch(suggested, selected ?: return@post, resultHost) }
+        }
+    }
+
+    /** 执行搜索并把作品结果卡片渲染到 host */
+    private fun doDanmakuSearch(
+        keyword: String,
+        source: DanmakuMatch.Source,
+        host: LinearLayout
+    ) {
+        host.removeAllViews()
+        host.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(Ios.Grid.PAD_X), dp(16), dp(Ios.Grid.PAD_X), dp(16))
+            addView(ProgressBar(this@PlayerActivity).apply {
+                isIndeterminate = true
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(8) }
+            })
+            addView(Ios.tv(this@PlayerActivity, "搜索中…", Ios.Type.SUB, IosFloatPanel.SUB))
+        })
+        uiScope.launch {
+            val hits = withContext(Dispatchers.IO) { DanmakuMatch.search(this@PlayerActivity, source, keyword) }
+            host.removeAllViews()
+            val p = danmakuFloatPanel()
+            if (hits.isEmpty()) {
+                host.addView(Ios.tv(this@PlayerActivity, "未找到匹配 · 请修改上方关键词或切换弹幕源重试",
+                    Ios.Type.SUB, IosFloatPanel.SUB).apply {
+                    setPadding(dp(Ios.Grid.PAD_X), dp(16), dp(Ios.Grid.PAD_X), dp(16))
+                })
+                p.relayout()
+                return@launch
+            }
+            val card = p.card()
+            hits.forEach { hit ->
+                p.addRow(card, p.row(hit.title, subtitle = hit.subtitle, chevron = true) {
+                    showDanmakuEpisodesSheet(source, hit)
+                })
+            }
+            host.addView(card)
+            p.relayout()
+        }
+    }
+
+    /**
+     * 具体剧集（参考图三）：搜索框 + 源标签 + 返回行「← 作品」+ 分集卡片列表。
+     * 与搜索弹幕共用同一个右侧悬浮框，点下一级旧页立即退出。
+     */
+    private fun showDanmakuEpisodesSheet(source: DanmakuMatch.Source, hit: DanmakuMatch.SearchHit) {
+        val p = danmakuFloatPanel()
+
+        val searchCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(IosFloatPanel.BAR_BG)
+                cornerRadius = Ios.dpf(this@PlayerActivity, IosFloatPanel.RADIUS_CARD).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(IosFloatPanel.TOUCH)
+            ).apply { leftMargin = dp(Ios.Grid.PAD_X); rightMargin = dp(Ios.Grid.PAD_X) }
+        }
+        val et = EditText(this).apply {
+            setText(hit.title)
+            setTextColor(Ios.LABEL)
+            textSize = Ios.Type.BODY
+            background = null
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(Ios.Grid.PAD_X), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        }
+        val btnGo = ImageView(this).apply {
+            setImageDrawable(GlyphDrawable("search", Ios.SUBTITLE, dp(22).toFloat()))
+            layoutParams = LinearLayout.LayoutParams(dp(IosFloatPanel.TOUCH), dp(IosFloatPanel.TOUCH))
+            isClickable = true
+            foreground = IosUi.ripple(this@PlayerActivity)
+        }
+        searchCard.addView(et); searchCard.addView(btnGo)
+
+        val sources = DanmakuMatch.enabledSources(this)
+        val pillRow = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val pillWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(Ios.Grid.PAD_X), 0, dp(Ios.Grid.PAD_X), 0)
+        }
+        pillRow.addView(pillWrap)
+        sources.forEach { s ->
+            pillWrap.addView(p.pill(s.name, s.id == source.id) {
+                showDanmakuSearchSheet(et.text.toString().trim())
+            })
+        }
+
+        // 返回行「返回作品」（back 图标已表达返回，文字不再重复箭头）
+        val backRow = p.row("返回 ${hit.title}", leadingGlyph = "back") {
+            showDanmakuSearchSheet()
+        }
+
+        val epHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        epHost.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
+            addView(ProgressBar(this@PlayerActivity).apply {
+                isIndeterminate = true
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(8) }
+            })
+            addView(Ios.tv(this@PlayerActivity, "加载分集…", Ios.Type.SUB, IosFloatPanel.SUB))
+        })
+
+        p.showPage("选择剧集") {
+            body.addView(searchCard)
+            body.addView(pillRow)
+            body.addView(backRow)
+            body.addView(epHost)
+        }
+
+        btnGo.setOnClickListener {
+            val kw = et.text.toString().trim()
+            if (kw.isEmpty()) return@setOnClickListener
+            showDanmakuSearchSheet(kw)
+        }
+        et.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) { btnGo.performClick(); true } else false
+        }
+
+        uiScope.launch {
+            val eps = withContext(Dispatchers.IO) { DanmakuMatch.episodes(this@PlayerActivity, source, hit) }
+            epHost.removeAllViews()
+            if (eps.isEmpty()) {
+                epHost.addView(Ios.tv(this@PlayerActivity, "暂无分集 · 试试切换弹幕源重新搜索",
+                    Ios.Type.SUB, IosFloatPanel.SUB).apply {
+                    setPadding(dp(Ios.Grid.PAD_X), dp(16), dp(Ios.Grid.PAD_X), dp(16))
+                })
+                p.relayout()
+                return@launch
+            }
+            val card = p.card()
+            eps.forEach { ep ->
+                p.addRow(card, p.row(ep.title) {
+                    p.dismiss()
+                    uiScope.launch {
+                        val items = withContext(Dispatchers.IO) {
+                            DanmakuMatch.comments(this@PlayerActivity, source, hit, ep)
+                        }
+                        if (items.isEmpty()) {
+                            toast("这一集暂无弹幕")
+                        } else {
+                            val st = LocalStore.DanmakuMatchState(
+                                sourceId = source.id, animeId = hit.animeId, animeTitle = hit.title,
+                                episodeId = ep.episodeId, episodeTitle = ep.title, offsetSec = 0
+                            )
+                            val r = res
+                            if (r != null) {
+                                val part = r.pages.getOrNull(pageIndex - 1)?.part.orEmpty()
+                                LocalStore.setDanmakuMatchState(this@PlayerActivity, r.title, pageIndex, part, st)
+                            }
+                            applyMatchedItems(items, st, "${source.name} · ${ep.title} · ${items.size} 条")
+                            toast("已加载：${hit.title} · ${ep.title}（${items.size} 条）")
+                        }
+                    }
+                })
+            }
+            epHost.addView(card)
+            p.relayout()
+        }
     }
 
     private fun setDanmakuCoverage(frac: Float) {
@@ -4883,6 +5145,55 @@ class PlayerActivity : Activity() {
         }
     }
 
+    /** 夸克影视：按片名/集号自动匹配弹幕（缓存优先，否则各源自动匹配并择优） */
+    private fun loadMatchedDanmaku(r: BiliParser.Result) {
+        val title = r.title
+        val pagePart = r.pages.getOrNull(pageIndex - 1)?.part.orEmpty()
+        val key = "$title|$pageIndex|$pagePart"
+        danmakuMatchKey = key
+        val duration = r.durationSec
+        val pg = pageIndex
+        uiScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    DanmakuMatch.autoMatch(this@PlayerActivity, title, pagePart, pg, duration)
+                }
+                if (danmakuMatchKey != key) return@launch
+                if (result != null) {
+                    applyMatchedItems(result.items, result.state, "${result.sourceName} · ${result.items.size} 条")
+                } else {
+                    danmakuMatchState = null
+                    danmakuMatchLabel = "未找到匹配，请尝试手动搜索"
+                    danmakuTotal = 0
+                    res?.let { updateInfoUi(it) }
+                }
+            } catch (e: Exception) {
+                if (danmakuMatchKey == key) {
+                    danmakuMatchState = null
+                    danmakuMatchLabel = "未找到匹配，请尝试手动搜索"
+                    danmakuTotal = 0
+                    res?.let { updateInfoUi(it) }
+                }
+                Log.d(TAG, "matched danmaku load failed: ${e.message}")
+            }
+        }
+    }
+
+    /** 把匹配到的弹幕应用到渲染层，并记住匹配状态与时间偏移 */
+    private fun applyMatchedItems(raw: List<BiliDanmaku.Item>, st: LocalStore.DanmakuMatchState? = null, label: String? = null) {
+        val offset = st?.offsetSec ?: 0
+        danmakuMatchState = st
+        danmakuMatchLabel = label ?: (st?.let { "${it.animeTitle} · ${it.episodeTitle}" } ?: "")
+        danmakuTotal = raw.size
+        danmakuView.timeOffsetMs = offset * 1000L
+        danmakuView.setItems(raw)
+        danmakuView.setPosition(posMs)
+        res?.let { updateInfoUi(it) }
+        fileLog("danmaku matched count=${raw.size} offset=$offset label=$danmakuMatchLabel")
+    }
+
+    private var danmakuMatchKey: String = ""
+
     private val ticker = object : Runnable {
         override fun run() {
             val dur = effectiveDurationMs()
@@ -4904,8 +5215,10 @@ class PlayerActivity : Activity() {
             // 每 5 秒把本房间播放进度写到本地：退出/重进房间后可续播，不会重置进度条
             saveRoomProgress()
             val isQuark = res?.isQuark == true
-            // 夸克私有文件多为 4K 大码率：首帧解码/取链更慢，兜底阈值放宽，避免误杀后反复重取链
-            val loadTimeoutMs = if (isQuark) 45_000L else 22_000L
+            // 夸克私有文件多为 4K 大码率：首帧解码/取链更慢，且 v2/play 的部分转码是单文件 MP4，
+            // moov 头可能高达几十 MB（Remux 4 小时片可达 90MB），读完头部才能 file-loaded，
+            // 兜底阈值放到 120s，避免正在读头就被误判超时反复 recover（表现为切源后一直缓冲）。
+            val loadTimeoutMs = if (isQuark) 120_000L else 22_000L
             val stallTimeoutMs = if (isQuark) 25_000L else 12_000L
             val cacheTimeoutMs = if (isQuark) 15_000L else 6_000L
             val blackTimeoutMs = if (isQuark) 10_000L else 3_000L

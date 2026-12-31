@@ -398,6 +398,45 @@ class GlyphDrawable(
                 p.moveTo(X(0.2f), Y(0.84f)); p.quadTo(X(0.5f), Y(0.55f), X(0.8f), Y(0.84f))
                 canvas.drawPath(p, stroke)
             }
+            "cloud" -> {
+                p.moveTo(X(0.26f), Y(0.72f))
+                p.quadTo(X(0.12f), Y(0.72f), X(0.12f), Y(0.58f))
+                p.quadTo(X(0.12f), Y(0.44f), X(0.28f), Y(0.44f))
+                p.quadTo(X(0.32f), Y(0.24f), X(0.52f), Y(0.24f))
+                p.quadTo(X(0.70f), Y(0.24f), X(0.74f), Y(0.42f))
+                p.quadTo(X(0.88f), Y(0.42f), X(0.88f), Y(0.57f))
+                p.quadTo(X(0.88f), Y(0.72f), X(0.74f), Y(0.72f))
+                p.close()
+                canvas.drawPath(p, stroke)
+            }
+            "settings" -> {
+                // 齿轮：外圈 8 齿 + 中心圆孔
+                val cx = X(0.5f); val cy = Y(0.5f)
+                val rOuter = w * 0.40f; val rInner = w * 0.28f
+                for (i in 0 until 8) {
+                    val a = Math.PI * i / 4.0
+                    val ax = cx + Math.cos(a).toFloat() * rInner
+                    val ay = cy + Math.sin(a).toFloat() * rInner
+                    val bx = cx + Math.cos(a).toFloat() * rOuter
+                    val by = cy + Math.sin(a).toFloat() * rOuter
+                    canvas.drawLine(ax, ay, bx, by, stroke)
+                }
+                canvas.drawCircle(cx, cy, rInner, stroke)
+                canvas.drawCircle(cx, cy, w * 0.14f, stroke)
+            }
+            "back" -> {
+                p.moveTo(X(0.76f), Y(0.5f)); p.lineTo(X(0.24f), Y(0.5f))
+                p.moveTo(X(0.48f), Y(0.24f)); p.lineTo(X(0.22f), Y(0.5f)); p.lineTo(X(0.48f), Y(0.76f))
+                canvas.drawPath(p, stroke)
+            }
+            "danmaku" -> {
+                rf.set(X(0.10f), Y(0.18f), X(0.90f), Y(0.74f))
+                canvas.drawRoundRect(rf, w * 0.14f, w * 0.14f, stroke)
+                canvas.drawLine(X(0.26f), Y(0.38f), X(0.62f), Y(0.38f), stroke)
+                canvas.drawLine(X(0.26f), Y(0.55f), X(0.74f), Y(0.55f), stroke)
+                p.moveTo(X(0.40f), Y(0.74f)); p.lineTo(X(0.30f), Y(0.88f)); p.lineTo(X(0.54f), Y(0.74f))
+                canvas.drawPath(p, stroke)
+            }
             else -> {
                 canvas.drawCircle(X(0.5f), Y(0.5f), w * 0.3f, stroke)
             }
