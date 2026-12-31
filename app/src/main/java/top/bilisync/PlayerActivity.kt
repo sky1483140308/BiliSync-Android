@@ -4570,8 +4570,11 @@ class PlayerActivity : Activity() {
 
     private fun reportLocal(doSeek: Boolean) {
         if (!isSyncOn()) return
-        fileLog("sync report doSeek=$doSeek pos=${posMs / 1000.0} paused=$pauseFlag")
-        PlayBridge.syncReportLocal?.invoke(doSeek)
+        // 成员永不广播 doSeek=true（SyncWe 式权限模型）：成员本地播放/拖动只影响自己。
+        // 否则成员会把房主拽到自己的位置、房主再拉回来，全房来回跳（日志实锤）。
+        val seek = doSeek && PlayBridge.roomOwner.isNotEmpty() && PlayBridge.roomOwner == myName
+        fileLog("sync report doSeek=$seek pos=${posMs / 1000.0} paused=$pauseFlag")
+        PlayBridge.syncReportLocal?.invoke(seek)
     }
 
     /**
