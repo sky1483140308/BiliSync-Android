@@ -838,8 +838,8 @@ class MainActivity : Activity() {
     // ============ 首页 · 房间 ============
     private fun topIcon(kind: String, onClick: () -> Unit): View = ImageView(this).apply {
         setImageDrawable(AppUi.icon(this@MainActivity, kind, AppUi.TEXT1, 24))
-        layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { leftMargin = dp(8) }
-        setPadding(dp(6), dp(6), dp(6), dp(6))
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { leftMargin = dp(8) }
+        setPadding(dp(10), dp(10), dp(10), dp(10))
         isClickable = true
         foreground = AppUi.rippleBorderless()
         setOnClickListener { onClick() }
@@ -927,9 +927,9 @@ class MainActivity : Activity() {
         // 扫码/链接加入（原顶栏 scan 图标功能保留，入口移入房码条）
         codeRow.addView(ImageView(this).apply {
             setImageDrawable(AppUi.icon(this@MainActivity, "scan", AppUi.TEXT3, 20))
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(4) }
             isClickable = true
-            AppUi.pressable(this, 17)
+            AppUi.pressable(this, 22)
             setOnClickListener { showJoinByLinkDialog() }
         })
         btnJoinRoom = TextView(this).apply {
@@ -1076,8 +1076,8 @@ class MainActivity : Activity() {
         })
         bar.addView(ImageView(this).apply {
             setImageDrawable(AppUi.icon(this@MainActivity, "search", AppUi.TEXT1, 24))
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36))
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
             isClickable = true
             foreground = AppUi.rippleBorderless()
             setOnClickListener {
