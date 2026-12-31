@@ -48,5 +48,11 @@
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <receiver android:name=".PipToggleReceiver" android:exported="false" />
+
+        <!-- 同步播放保活前台服务：进房播放期间常驻，防止切后台/锁屏时系统冻结进程导致断连停播 -->
+        <service
+            android:name=".PlaybackKeepService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
     </application>
 </manifest>

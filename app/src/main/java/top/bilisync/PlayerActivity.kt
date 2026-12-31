@@ -658,6 +658,9 @@ class PlayerActivity : Activity() {
         PlayBridge.playerOnChat = { user, msg -> onRoomChat(user, msg) }
         PlayBridge.playerOnSpeed = { sp -> applyRemoteSpeed(sp) }
         PlayBridge.playerOnDirectLink = { dl -> onRemoteDirectLink(dl) }
+        // 房内保活：前台服务 + WakeLock/WiFi 锁，防止切后台/锁屏/小窗时系统冻结进程
+        // 导致 Syncplay 断连（房主掉线）与 mpv 停播
+        if (room.isNotEmpty()) startPlaybackKeep()
         // 房主解散/离开房间：成员端立即关闭播放页回到首页（MainActivity 收到 DESTROY 或房主离线时触发）
         PlayBridge.playerOnRoomDestroyed = {
             runOnUiThread { if (!finishing) doExitPlayer() }
@@ -5166,6 +5169,19 @@ class PlayerActivity : Activity() {
     }
 
     /** 退出播放界面：停止播放并回到上一级 */
+    private fun startPlaybackKeep() {
+        try {
+            val i = Intent(this, PlaybackKeepService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i) else startService(i)
+        } catch (e: Exception) {
+            fileLog("startPlaybackKeep failed: ${e.message}")
+        }
+    }
+
+    private fun stopPlaybackKeep() {
+        try { stopService(Intent(this, PlaybackKeepService::class.java)) } catch (_: Exception) {}
+    }
+
     private fun exitPlayer() {
         if (finishing) return
         // 房主退出 = 解散房间：先二次确认（可关），确认后广播 DESTROY 并立即销毁
@@ -5199,6 +5215,7 @@ class PlayerActivity : Activity() {
     private fun doExitPlayer() {
         if (finishing) return
         finishing = true
+        stopPlaybackKeep()
         // 退出前记下当前进度（重进房间续播）
         saveRoomProgress(force = true)
         // 退出房间：断开同步连接（否则同步线程持续上报 State 保活，服务器与房主端会一直显示本机在线）
