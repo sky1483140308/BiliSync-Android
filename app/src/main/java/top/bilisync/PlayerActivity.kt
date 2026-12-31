@@ -470,6 +470,11 @@ class PlayerActivity : Activity() {
     private var lastCorrectSeekAt = 0L
     // 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
     private var chaseRateApplied = 0f
+    // 缓冲/seek 稳定期 + 追赶熔断（参考 SyncWe：连续 3 次追赶不稳定暂停追赶 45 秒）
+    private var stableUntil = 0L
+    private var chaseFailCount = 0
+    private var chaseMutedUntil = 0L
+    private var wasBuffering = false
     private var syncSyncedOnce = false
     private var entered = false
     private var suppressReport = false
@@ -4868,6 +4873,9 @@ class PlayerActivity : Activity() {
             if (!paused && pauseFlag) setPaused(false)
             globalPaused = paused
             lastCorrectSeekAt = now
+            stableUntil = now + 800L       // seek 稳定期：刚跳完不急着再次纠偏
+            chaseFailCount = 0
+            chaseMutedUntil = 0L
             toast("房主调整了播放进度")
             fileLog("owner seek -> follow target=%.1f local=%.2f".format(target, localSec))
             updatePlayIcon()
@@ -4899,13 +4907,30 @@ class PlayerActivity : Activity() {
         // 本机缓冲/加载中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
         // 暂停/复播命令已在上方穿透
         if (pausedForCache || loading) {
+            wasBuffering = true
             globalPosMs = targetMs
             return
+        }
+        if (wasBuffering) {
+            wasBuffering = false
+            stableUntil = now + 1200L      // 缓冲结束 → 1.2s 稳定期
         }
 
         // 用户刚按过播放键：0.6s 内不纠偏，避免点播放瞬间被拉扯
         if (now - lastLocalActionAt < 600) {
             globalPosMs = targetMs
+            return
+        }
+        // 追赶熔断中：暂停/复播已跟随，忽略进度纠偏
+        if (now < chaseMutedUntil) {
+            if (Math.abs(target - localSec) > 0.5) globalPosMs = targetMs
+            updatePlayIcon()
+            return
+        }
+        // 缓冲结束/seek 后的稳定期：忽略进度纠偏
+        if (now < stableUntil) {
+            if (Math.abs(target - localSec) > 0.5) globalPosMs = targetMs
+            updatePlayIcon()
             return
         }
 
@@ -4920,7 +4945,8 @@ class PlayerActivity : Activity() {
                 mpvSeek(targetMs)
                 danmakuView.setPosition(targetMs)
                 lastCorrectSeekAt = now
-                    fileLog("follow owner jump-back pos=%.1f local=%.2f".format(target, localSec))
+                noteCatchUpJump(now)
+                fileLog("follow owner jump-back pos=%.1f local=%.2f".format(target, localSec))
             }
             diff <= -8.0 -> {
                 restoreChaseSpeed()
@@ -4928,14 +4954,31 @@ class PlayerActivity : Activity() {
                 mpvSeek(landAt)
                 danmakuView.setPosition(landAt)
                 lastCorrectSeekAt = now
-                    fileLog("follow owner jump-ahead pos=%.1f local=%.2f".format(landAt / 1000.0, localSec))
+                noteCatchUpJump(now)
+                fileLog("follow owner jump-ahead pos=%.1f local=%.2f".format(landAt / 1000.0, localSec))
             }
             diff <= -tol -> setChaseSpeed(1.06f)
             diff >= tol -> setChaseSpeed(0.95f)
-            else -> restoreChaseSpeed()
+            else -> {
+                restoreChaseSpeed()
+                if (Math.abs(diff) < 0.5) chaseFailCount = 0
+            }
         }
         globalPosMs = targetMs
         updatePlayIcon()
+    }
+
+    /** 每次整跳后给 3s 稳定期；连续 3 次仍未稳定 → 熔断 45 秒（暂停/复播不受影响） */
+    private fun noteCatchUpJump(now: Long) {
+        stableUntil = now + 3000L
+        chaseFailCount++
+        if (chaseFailCount >= 3) {
+            chaseFailCount = 0
+            chaseMutedUntil = now + 45_000L
+            restoreChaseSpeed()
+            fileLog("catch-up muted 45s after 3 unstable jumps")
+            toast("连续 3 次追赶不稳定，暂停自动追赶 45 秒")
+        }
     }
 
     /** 纠偏倍速微调：只在倍率变化时写播放器；恢复时回到用户设定的倍速（0 = 未在追赶） */
