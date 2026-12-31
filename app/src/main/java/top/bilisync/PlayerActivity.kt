@@ -247,6 +247,9 @@ object PlayBridge {
     /** 最近一次跟随新片源的时刻：只接受此之后到达的房主 State，避免旧集房主进度套到新集 */
     @Volatile
     var sourceSwitchAtMs: Long = 0L
+    /** 最近一次 applyResult 实际起播位置（ms）：切源窗口守卫用它豁免“接近新片起播点”的状态 */
+    @Volatile
+    var lastApplyStartMs: Long = 0L
 
     fun recordOwnerState(position: Double, paused: Boolean, messageAge: Double) {
         val eff = position + if (paused) 0.0 else messageAge.coerceAtLeast(0.0)
@@ -258,6 +261,12 @@ object PlayBridge {
     /** 开始跟随新片源：只认此刻之后到达的房主 State（切 P 前的旧集房主进度由 ownerStateAtMs 门控过滤） */
     fun markSourceSwitch() {
         sourceSwitchAtMs = System.currentTimeMillis()
+        // 关键：清跨片源残留。旧集房主进度不清，会在切换后 1~2 秒的迟到旧集 State 中
+        // 被重新记录（ownerStateAtMs > sourceSwitchAtMs 通过门控），泄漏到新片源——
+        // 起播位置带出旧视频秒数、成员同步按钮永远对齐旧片位置
+        ownerStatePosSec = -1.0
+        ownerStateAtMs = 0L
+        lastApplyStartMs = 0L
     }
 
     /** 切 P / 换源跟随起播位置（ms）：只认切换之后更新的房主进度；尚无则归 0 等房主心跳对齐 */
@@ -2864,6 +2873,7 @@ class PlayerActivity : Activity() {
         val priorEof = eofReached
         // 切换片源瞬间可能拿到上一个片源的旧进度（可能超出新视频时长导致 mpv 卡在缓冲）：越界则从 0 开始
         val startMs = if (r.durationSec > 0 && startPosMs >= r.durationSec * 1000L - 1000L) 0L else startPosMs.coerceAtLeast(0L)
+        PlayBridge.lastApplyStartMs = startMs
         previewPaused = previewPause
         previewUserSeeked = false
         if (previewPause) previewMaxPosMs = startMs
@@ -4709,7 +4719,11 @@ class PlayerActivity : Activity() {
         if (System.currentTimeMillis() - PlayBridge.sourceSwitchAtMs < 8000L && !(doSeek && setBy != myName)) {
             val realPause = paused && setBy != null
             val near = Math.abs(localSec - target) <= 3.0
-            if (!near && !realPause) {
+            // 引擎加载中 localSec 读 0：以 applyResult 实际起播点为准再判一次“接近”，
+            // 否则新片源的真实房主状态（597→605）会被误杀，成员只能干等窗口结束
+            val nearStart = PlayBridge.lastApplyStartMs > 500L &&
+                Math.abs(targetMs - PlayBridge.lastApplyStartMs) <= 3000L
+            if (!near && !nearStart && !realPause) {
                 fileLog("sync apply drop stale-old-P state in switch window setBy=$setBy target=${targetMs / 1000.0} local=$localSec")
                 globalPaused = paused
                 globalPosMs = targetMs
