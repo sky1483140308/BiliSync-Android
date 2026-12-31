@@ -459,6 +459,8 @@ class PlayerActivity : Activity() {
     private var firstGlobalApplied = false
     // 位置纠偏节流：距上次纠偏 seek 不足 1.5s 不再 seek（对齐 iOS lastCorrectAt）
     private var lastCorrectSeekAt = 0L
+    // 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
+    private var chaseRateApplied = 0f
     private var syncSyncedOnce = false
     private var entered = false
     private var suppressReport = false
@@ -3109,6 +3111,7 @@ class PlayerActivity : Activity() {
         mpvSeek(clamped)
         danmakuView.setPosition(clamped)
         lastLocalActionAt = System.currentTimeMillis()
+        chaseRateApplied = 0f
         setSpeed(userSpeed)
         firstGlobalApplied = true
         fileLog("manual resync to room pos=${clamped / 1000.0} local=${posMs / 1000.0}")
@@ -3121,6 +3124,7 @@ class PlayerActivity : Activity() {
         val steps = SPEED_STEPS.split(",").map { it.toFloat() }
         val idx = steps.indexOfFirst { it > userSpeed + 0.01f }
         userSpeed = if (idx < 0) steps[0] else steps[idx]
+        chaseRateApplied = 0f
         setSpeed(userSpeed)
         res?.let { updateInfoUi(it) }
         // 同步到房间：其他成员跟着切同一倍速（新成员加入时也会由房内成员补发一次）
@@ -4695,6 +4699,7 @@ class PlayerActivity : Activity() {
 
         // 房主显式拖动：穿透缓冲/操作保护立即跟随
         if (doSeek) {
+            restoreChaseSpeed()
             mpvSeek(targetMs)
             danmakuView.setPosition(targetMs)
             if (paused && !pauseFlag) setPaused(true)
@@ -4708,14 +4713,9 @@ class PlayerActivity : Activity() {
             return
         }
 
-        // 本机缓冲/加载中：不纠偏（seek 会丢已缓冲数据造成恶性循环），恢复后下一条房主 State 再对齐
-        if (pausedForCache || loading) {
-            globalPaused = paused
-            globalPosMs = targetMs
-            return
-        }
-
-        // 房主暂停：跟随暂停；位置只镜像不 seek（房主 paused@0 不会把成员拽回开头）
+        // 房主暂停：无条件穿透缓冲跟随——若被 pausedForCache 挡住，暂停命令会在成员缓冲期
+        // 被吞掉，成员把暂停期间的内容播完才停（抢跑数秒），两边停不同位置=不同步。
+        // 位置只镜像不 seek（房主 paused@0 不会把成员拽回开头）。
         if (paused) {
             if (!pauseFlag) {
                 setPaused(true)
@@ -4727,12 +4727,19 @@ class PlayerActivity : Activity() {
             return
         }
 
-        // 房主复播：无条件跟随
+        // 房主复播：无条件穿透跟随
         if (pauseFlag) {
             setPaused(false)
             toast("继续播放")
         }
         globalPaused = false
+
+        // 本机缓冲/加载中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
+        // 暂停/复播命令已在上方穿透
+        if (pausedForCache || loading) {
+            globalPosMs = targetMs
+            return
+        }
 
         // 用户刚按过播放键：0.6s 内不纠偏，避免点播放瞬间被拉扯
         if (now - lastLocalActionAt < 600) {
@@ -4740,17 +4747,49 @@ class PlayerActivity : Activity() {
             return
         }
 
-        // 位置纠偏：双向跟随房主（成员拖动已禁用，回看/快进都以房主为准）
+        // 位置纠偏（SyncWe 式两级）：小偏差用倍速微调（不打断播放），大偏差才整跳。
+        // 向后整跳带 +4s 落点补偿：弱网/iDroid 上 seek+缓冲要 10s+，期间房主继续前进，
+        // 照「房主当前位置」跳是移动靶永远追不平——这是「房主播放快、成员一直落后」的根源。
         val diff = localSec - target
         val tol = if (res?.isQuark == true) 0.7 else 1.2
-        if (Math.abs(diff) > tol && now - lastCorrectSeekAt >= 1500L) {
-            mpvSeek(targetMs)
-            danmakuView.setPosition(targetMs)
-            lastCorrectSeekAt = now
-            fileLog("follow owner pos=%.2f local=%.2f".format(target, localSec))
+        when {
+            diff >= 5.0 -> {
+                restoreChaseSpeed()
+                mpvSeek(targetMs)
+                danmakuView.setPosition(targetMs)
+                lastCorrectSeekAt = now
+                fileLog("follow owner jump-back pos=%.1f local=%.2f".format(target, localSec))
+            }
+            diff <= -8.0 -> {
+                restoreChaseSpeed()
+                val landAt = targetMs + 4000L
+                mpvSeek(landAt)
+                danmakuView.setPosition(landAt)
+                lastCorrectSeekAt = now
+                fileLog("follow owner jump-ahead pos=%.1f local=%.2f".format(landAt / 1000.0, localSec))
+            }
+            diff <= -tol -> setChaseSpeed(1.06f)
+            diff >= tol -> setChaseSpeed(0.95f)
+            else -> restoreChaseSpeed()
         }
         globalPosMs = targetMs
         updatePlayIcon()
+    }
+
+    /** 纠偏倍速微调：只在倍率变化时写播放器；恢复时回到用户设定的倍速（0 = 未在追赶） */
+    private fun setChaseSpeed(factor: Float) {
+        val r = userSpeed * factor
+        if (Math.abs(chaseRateApplied - r) > 0.001f) {
+            chaseRateApplied = r
+            setSpeed(r)
+        }
+    }
+
+    private fun restoreChaseSpeed() {
+        if (chaseRateApplied != 0f) {
+            chaseRateApplied = 0f
+            setSpeed(userSpeed)
+        }
     }
 
     /**
@@ -5756,6 +5795,7 @@ class PlayerActivity : Activity() {
         firstGlobalApplied = false
         syncSyncedOnce = false
         lastCorrectSeekAt = 0L
+        chaseRateApplied = 0f
         entered = false
         if (wantWaiting) {
             // 无片源进房：停掉当前播放，切到「等待房主选片」状态
