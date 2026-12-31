@@ -461,13 +461,6 @@ class PlayerActivity : Activity() {
     private var lastCorrectSeekAt = 0L
     // 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
     private var chaseRateApplied = 0f
-    // P2 warmup 静默：seek/跳转后 1.5s 内不做位置纠偏（暂停/复播/房主拖动穿透）
-    private var lastCorrectQuietUntil = 0L
-    // P2 追不上就停：30s 内缓冲 3 次 → 暂停自动同步 15s（对齐 iOS / SyncWe auto-sync paused）
-    private var bufferStormCount = 0
-    private var lastBufferStormAt = 0L
-    private var autoSyncPausedUntil = 0L
-    private var wasBufferingSync = false
     private var syncSyncedOnce = false
     private var entered = false
     private var suppressReport = false
@@ -4713,7 +4706,6 @@ class PlayerActivity : Activity() {
             if (!paused && pauseFlag) setPaused(false)
             globalPaused = paused
             lastCorrectSeekAt = now
-            lastCorrectQuietUntil = now + 1500L
             toast("房主调整了播放进度")
             fileLog("owner seek -> follow target=%.1f local=%.2f".format(target, localSec))
             updatePlayIcon()
@@ -4742,33 +4734,9 @@ class PlayerActivity : Activity() {
         }
         globalPaused = false
 
-        // P2「追不上就停」：30s 内缓冲 3 次 → 暂停自动同步 15s，期间不再 seek/倍速打摆子
-        val bufferingNow = pausedForCache || loading
-        if (bufferingNow && !wasBufferingSync) {
-            if (now - lastBufferStormAt > 30_000L) bufferStormCount = 0
-            lastBufferStormAt = now
-            bufferStormCount++
-            if (bufferStormCount >= 3) {
-                bufferStormCount = 0
-                autoSyncPausedUntil = now + 15_000L
-                toast("网络跟不上房主，自动同步暂停 15 秒")
-                fileLog("auto-sync paused 15s (buffering storm)")
-            }
-        }
-        wasBufferingSync = bufferingNow
         // 本机缓冲/加载中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
         // 暂停/复播命令已在上方穿透
         if (pausedForCache || loading) {
-            globalPosMs = targetMs
-            return
-        }
-        // 追不上就停：自动同步暂停期只保留暂停/复播与房主拖动跟随
-        if (now < autoSyncPausedUntil) {
-            globalPosMs = targetMs
-            return
-        }
-        // warmup 静默：seek/跳转后 1.5s 内不做位置纠偏与倍速微调
-        if (now < lastCorrectQuietUntil) {
             globalPosMs = targetMs
             return
         }
@@ -4790,8 +4758,7 @@ class PlayerActivity : Activity() {
                 mpvSeek(targetMs)
                 danmakuView.setPosition(targetMs)
                 lastCorrectSeekAt = now
-                lastCorrectQuietUntil = now + 1500L
-                fileLog("follow owner jump-back pos=%.1f local=%.2f".format(target, localSec))
+                    fileLog("follow owner jump-back pos=%.1f local=%.2f".format(target, localSec))
             }
             diff <= -8.0 -> {
                 restoreChaseSpeed()
@@ -4799,8 +4766,7 @@ class PlayerActivity : Activity() {
                 mpvSeek(landAt)
                 danmakuView.setPosition(landAt)
                 lastCorrectSeekAt = now
-                lastCorrectQuietUntil = now + 1500L
-                fileLog("follow owner jump-ahead pos=%.1f local=%.2f".format(landAt / 1000.0, localSec))
+                    fileLog("follow owner jump-ahead pos=%.1f local=%.2f".format(landAt / 1000.0, localSec))
             }
             diff <= -tol -> setChaseSpeed(1.06f)
             diff >= tol -> setChaseSpeed(0.95f)
