@@ -486,9 +486,10 @@ class MainActivity : Activity() {
             chevron: Boolean = false,
             trailing: View? = null,
             titleColor: Int? = null,
+            leading: View? = null,
             onClick: (() -> Unit)? = null
         ) = Ios.row(this, title, value = value, subtitle = subtitle, chevron = chevron,
-            trailing = trailing, titleColor = titleColor, onClick = onClick,
+            trailing = trailing, titleColor = titleColor, leading = leading, onClick = onClick,
             titleSize = 15f, subtitleSize = 12.5f, valueSize = 14f)
 
         root.addView(label("外观"))
@@ -515,6 +516,32 @@ class MainActivity : Activity() {
             })
         })
 
+        root.addView(label("弹幕"))
+        root.addView(card { c ->
+            Ios.addRow(c, meRow("弹幕源",
+                subtitle = "${LocalStore.enabledDanmakuSourceCount(this)} 个弹幕源 · 夸克影视匹配弹幕",
+                chevron = true,
+                onClick = { showDanmakuSourcesSheet() }))
+            val blockWords = LocalStore.danmakuBlockWords(this).trim()
+            val blockSummary = if (blockWords.isEmpty()) "未设置" else {
+                val n = BiliDanmaku.parseBlockWords(blockWords).size
+                "$n 个关键词"
+            }
+            Ios.addRow(c, meRow("屏蔽关键词",
+                subtitle = blockSummary,
+                chevron = true,
+                onClick = { showBlockWordsSheet() }))
+            val convertLabel = when (LocalStore.danmakuConvertMode(this)) {
+                1 -> "转简体"
+                2 -> "转繁体"
+                else -> "不转换"
+            }
+            Ios.addRow(c, meRow("中文简繁转换",
+                value = convertLabel,
+                chevron = true,
+                onClick = { showConvertPicker() }))
+        })
+
         root.addView(label("个人"))
         root.addView(card { c ->
             c.addView(meRow("昵称",
@@ -525,7 +552,7 @@ class MainActivity : Activity() {
 
         root.addView(label("同步与房间"))
         root.addView(card { c ->
-            c.addView(meRow("同步服务器",
+            Ios.addRow(c, meRow("同步服务器",
                 value = LocalStore.syncHost(this),
                 chevron = true,
                 onClick = { showSyncServerDialog() }))
@@ -536,7 +563,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this@MainActivity, if (on) "已开启，可复制房链接" else "已关闭，成员只能房码加入", Toast.LENGTH_SHORT).show()
                 }
             }
-            c.addView(meRow("房主代取链接下发", subtitle = "成员可直接加入或复制探针地址",
+            Ios.addRow(c, meRow("房主代取链接下发", subtitle = "成员可直接加入或复制探针地址",
                 trailing = linkSwitch))
             val exitSwitch = IosSwitch(this).apply {
                 setChecked(LocalStore.ownerExitConfirm(this@MainActivity))
@@ -545,7 +572,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this@MainActivity, if (on) "已开启，房主退出需确认" else "已关闭，房主退出不确认", Toast.LENGTH_SHORT).show()
                 }
             }
-            c.addView(meRow("房主退出二次确认", subtitle = "点后房间解散提示",
+            Ios.addRow(c, meRow("房主退出二次确认", subtitle = "点后房间解散提示",
                 trailing = exitSwitch))
             val pinSwitch = IosSwitch(this).apply {
                 setChecked(LocalStore.requirePin(this@MainActivity))
@@ -556,7 +583,7 @@ class MainActivity : Activity() {
                         Toast.LENGTH_SHORT).show()
                 }
             }
-            c.addView(meRow("进房密码（二重验证）", subtitle = "新建房间自动生成 4 位进房码，邀请链接自动带上",
+            Ios.addRow(c, meRow("进房密码（二重验证）", subtitle = "新建房间自动生成 4 位进房码，邀请链接自动带上",
                 trailing = pinSwitch))
             c.addView(AppUi.tv(this, "房主离开时房间会解散并通知所有成员一起退出", 12.5f, AppUi.TEXT3).apply {
                 setPadding(inset, dp(4), inset, dp(10))
@@ -566,12 +593,12 @@ class MainActivity : Activity() {
         root.addView(label("账号"))
         root.addView(card { c ->
             val logged = BiliLogin.isLoggedIn(this)
-            c.addView(meRow(BiliLogin.getUname(this).ifEmpty { "B 站账号" },
+            Ios.addRow(c, meRow(BiliLogin.getUname(this).ifEmpty { "B 站账号" },
                 subtitle = if (logged) (if (BiliLogin.isVip(this)) "大会员 · 可观看 1080P+ / 4K" else "普通账号 · 最高 1080P") else "未登录 · 最高 720P",
                 value = if (logged) "退出登录" else "扫码登录",
                 titleColor = if (logged) Ios.RED else Ios.BLUE,
                 onClick = { onAccountAction() }))
-            c.addView(meRow("夸克网盘",
+            Ios.addRow(c, meRow("夸克网盘",
                 subtitle = if (LocalStore.quarkCookie(this).isNotEmpty()) "Cookie 已配置 · 可播放网盘片源" else "未配置 Cookie · 配置后可播网盘片源",
                 value = "打开",
                 chevron = true,
@@ -580,12 +607,12 @@ class MainActivity : Activity() {
 
         root.addView(label("反馈与更新"))
         root.addView(card { c ->
-            c.addView(meRow("日志反馈码",
+            Ios.addRow(c, meRow("日志反馈码",
                 subtitle = "报 Bug 时一键复制，自动隐藏 Cookie 等敏感信息",
                 value = "生成",
                 chevron = true,
                 onClick = { showFeedbackCodeSheet() }))
-            c.addView(meRow("检查更新",
+            Ios.addRow(c, meRow("检查更新",
                 subtitle = "前往 GitHub 发布页查看最新版本",
                 value = updateBadgeText(),
                 chevron = true,
@@ -2557,6 +2584,139 @@ class MainActivity : Activity() {
         })
         sheet.addTop(12, other)
         sheet.show()
+    }
+
+    // ============ 弹幕源管理（端侧能力，仅本机保存） ============
+
+    /**
+     * 「弹幕源」管理页：内置 B站登录搜索（默认开）+ 自建御坂/弹弹play 兼容源。
+     * 弹幕源不进 Syncplay、不随房间传；每端按可用能力自动降级、逐片匹配。
+     */
+    private fun showDanmakuSourcesSheet() {
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle("弹幕源", "给夸克影视匹配弹幕；按设备可用能力自动降级，不随房间传输。")
+
+        val builtin = sheet.section("内置")
+        val biliSw = IosSwitch(this).apply {
+            setChecked(LocalStore.biliSearchDanmaku(this@MainActivity))
+            onChanged = { on ->
+                LocalStore.setBiliSearchDanmaku(this@MainActivity, on)
+                Toast.makeText(this@MainActivity,
+                    if (on) "已启用 B站登录搜索弹幕" else "已关闭 B站登录搜索弹幕",
+                    Toast.LENGTH_SHORT).show()
+            }
+        }
+        Ios.addRow(builtin, Ios.switchRow(this, "B站登录搜索",
+            subtitle = "搜番剧 / 电影 / UP → cid，零配置可用", sw = biliSw), 12)
+
+        val sources = LocalStore.danmakuSources(this)
+        val custom = sheet.section("自建弹幕源")
+        if (sources.isEmpty()) {
+            Ios.addRow(custom, Ios.row(this, "还没有自建弹幕源",
+                subtitle = "点击下方添加御坂 / 弹弹play 兼容地址"), 12)
+        } else {
+            sources.forEach { src ->
+                val sw = IosSwitch(this).apply {
+                    setChecked(src.enabled)
+                    onChanged = { on ->
+                        LocalStore.setDanmakuSourceEnabled(this@MainActivity, src.id, on)
+                        Toast.makeText(this@MainActivity,
+                            if (on) "已启用：${src.name}" else "已停用：${src.name}",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                }
+                Ios.addRow(custom, Ios.switchRow(this, src.name,
+                    subtitle = "已配置 · 点按编辑地址", sw = sw,
+                    onClick = { showDanmakuSourceEditSheet(src) }), 12)
+            }
+        }
+        Ios.addRow(custom, Ios.row(this, "＋ 添加弹幕源",
+            titleColor = Ios.BLUE,
+            onClick = { showDanmakuSourceEditSheet(null) }), 12)
+
+        sheet.footer("自建源填御坂 / 弹弹play 兼容 API 地址，仅本机保存、按设备能力自动匹配；含 Token 的地址请勿公开分享。")
+        sheet.onDismiss = { meScroll.removeAllViews(); meScroll.addView(buildMePage(), MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+        sheet.show()
+    }
+
+    /** 添加或编辑一条自建弹幕源 */
+    private fun showDanmakuSourceEditSheet(edit: LocalStore.DanmakuSource?) {
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle(if (edit == null) "添加弹幕源" else "编辑弹幕源",
+            "御坂 / 弹弹play 兼容 API，填到 /api/v1/<Token> 这一层。")
+        val card = sheet.section()
+        val etName = Ios.field(this, "名称（如 御坂弹幕）", edit?.name ?: "御坂弹幕")
+        Ios.addRow(card, etName, 0)
+        val etUrl = Ios.field(this, "http://192.168.5.10:7768/api/v1/<Token>", edit?.url ?: "").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        Ios.addRow(card, etUrl, 0)
+        sheet.footer("示例：http://192.168.5.10:7768/api/v1/lMypvXY1UVSHrbGH8yJh。仅本机保存，不上传、不随房间下发给他人；公网暴露请务必用 HTTPS 并设调用上限。")
+
+        sheet.addTop(20, Ios.fillButton(this, "保存") {
+            val name = etName.text.toString().trim()
+            val url = etUrl.text.toString().trim().trimEnd('/')
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                Toast.makeText(this@MainActivity, "地址需以 http:// 或 https:// 开头", Toast.LENGTH_SHORT).show()
+                return@fillButton
+            }
+            if (edit == null) {
+                LocalStore.addDanmakuSource(this@MainActivity, name.ifEmpty { "自建弹幕源" }, url)
+                Toast.makeText(this@MainActivity, "已添加弹幕源", Toast.LENGTH_SHORT).show()
+            } else {
+                LocalStore.removeDanmakuSource(this@MainActivity, edit.id)
+                LocalStore.addDanmakuSource(this@MainActivity, name.ifEmpty { "自建弹幕源" }, url)
+                Toast.makeText(this@MainActivity, "已保存弹幕源", Toast.LENGTH_SHORT).show()
+            }
+            sheet.dismiss()
+            showDanmakuSourcesSheet()
+        })
+        if (edit != null) {
+            val actions = Ios.card(this)
+            Ios.addRow(actions, Ios.cardTextButton(this, "删除该弹幕源", Ios.RED) {
+                LocalStore.removeDanmakuSource(this@MainActivity, edit.id)
+                sheet.dismiss()
+                showDanmakuSourcesSheet()
+                Toast.makeText(this@MainActivity, "已删除：${edit.name}", Toast.LENGTH_SHORT).show()
+            })
+            sheet.addTop(12, actions)
+        }
+        sheet.show()
+    }
+
+    /** 屏蔽关键词：逗号/换行/分号分隔，命中即不显示 */
+    private fun showBlockWordsSheet() {
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle("屏蔽关键词", "包含这些词的弹幕将不显示，支持逗号、换行或分号分隔。")
+        val card = sheet.section()
+        val et = Ios.field(this, "输入要屏蔽的关键词（每行一个或用逗号分隔）",
+            LocalStore.danmakuBlockWords(this), singleLine = false).apply {
+            minLines = 4
+        }
+        Ios.addRow(card, et, 0)
+        sheet.footer("多个关键词使用逗号、换行或分号分隔；留空即不屏蔽。保存后立即对当前弹幕生效。")
+        sheet.addTop(20, Ios.fillButton(this, "保存") {
+            LocalStore.setDanmakuBlockWords(this@MainActivity, et.text.toString())
+            if (::danmakuView.isInitialized) danmakuView.reprocess()
+            Toast.makeText(this@MainActivity, "已保存屏蔽关键词", Toast.LENGTH_SHORT).show()
+            sheet.dismiss()
+            meScroll.removeAllViews()
+            meScroll.addView(buildMePage(), MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
+        sheet.show()
+    }
+
+    /** 中文简繁转换：仅转换弹幕文字显示，不改变原弹幕数据 */
+    private fun showConvertPicker() {
+        IosPicker.show(this, "中文简繁转换",
+            listOf("不转换", "转简体", "转繁体"),
+            LocalStore.danmakuConvertMode(this).coerceIn(0, 2),
+            footer = "只转换弹幕的显示文字，不影响原弹幕与房间同步。") { idx ->
+            LocalStore.setDanmakuConvertMode(this@MainActivity, idx)
+            if (::danmakuView.isInitialized) danmakuView.reprocess()
+            meScroll.removeAllViews()
+            meScroll.addView(buildMePage(), MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
     }
 
     private fun refreshQuarkRow() {

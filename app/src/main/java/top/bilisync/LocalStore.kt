@@ -195,6 +195,124 @@ object LocalStore {
         prefs(c).edit().putString("quark_cookie", QuarkParser.cleanCookie(cookie)).apply()
     }
 
+    // ============ 弹幕源（端侧能力，仅本机保存，不随 Syncplay 房间传） ============
+    /** 自建弹幕源：御坂 / 弹弹play 兼容 API，url 填到 /api/v1/<Token> 这一层 */
+    data class DanmakuSource(
+        val id: String,
+        val name: String,
+        val url: String,
+        val enabled: Boolean = true
+    )
+
+    /** 内置「B站登录搜索」源开关（默认开；朋友端零配置即可用） */
+    fun biliSearchDanmaku(c: Context): Boolean = prefs(c).getBoolean("dm_bili_search", true)
+    fun setBiliSearchDanmaku(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("dm_bili_search", on).apply()
+    }
+
+    fun danmakuSources(c: Context): List<DanmakuSource> {
+        val s = prefs(c).getString("danmaku_sources", null) ?: return emptyList()
+        return try {
+            val t = object : TypeToken<List<DanmakuSource>>() {}.type
+            gson.fromJson<List<DanmakuSource>>(s, t) ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveDanmakuSources(c: Context, list: List<DanmakuSource>) {
+        prefs(c).edit().putString("danmaku_sources", gson.toJson(list)).apply()
+    }
+
+    fun addDanmakuSource(c: Context, name: String, url: String): DanmakuSource {
+        val e = DanmakuSource(
+            id = "dm_${System.currentTimeMillis()}_${(1..4).map { kotlin.random.Random.nextInt(36).toString(36) }.joinToString("")}",
+            name = name.trim().take(24),
+            url = url.trim().trimEnd('/')
+        )
+        saveDanmakuSources(c, danmakuSources(c) + e)
+        return e
+    }
+
+    fun removeDanmakuSource(c: Context, id: String) {
+        saveDanmakuSources(c, danmakuSources(c).filter { it.id != id })
+    }
+
+    fun setDanmakuSourceEnabled(c: Context, id: String, on: Boolean) {
+        saveDanmakuSources(c, danmakuSources(c).map { if (it.id == id) it.copy(enabled = on) else it })
+    }
+
+    /** 已启用的弹幕源数量（含内置 B站搜索），用于「我的」页副标题 */
+    fun enabledDanmakuSourceCount(c: Context): Int =
+        (if (biliSearchDanmaku(c)) 1 else 0) + danmakuSources(c).count { it.enabled }
+
+    /** 弹幕屏蔽关键词：逗号/换行/分号分隔，命中即不显示 */
+    fun danmakuBlockWords(c: Context): String =
+        prefs(c).getString("dm_block_words", "") ?: ""
+    fun setDanmakuBlockWords(c: Context, s: String) {
+        prefs(c).edit().putString("dm_block_words", s).apply()
+    }
+
+    /** 中文简繁转换：0 不转换 / 1 转简体 / 2 转繁体 */
+    fun danmakuConvertMode(c: Context): Int = prefs(c).getInt("dm_convert_mode", 0)
+    fun setDanmakuConvertMode(c: Context, mode: Int) {
+        prefs(c).edit().putInt("dm_convert_mode", mode).apply()
+    }
+
+    /** 当前片源的手动匹配结果（用户手动选过作品/集后记住，避免下次自动又配错） */
+    data class DanmakuMatchState(
+        val sourceId: String,        // 弹幕源 id（"bili" = 内置 B站登录搜索；"iqiyi"/"tencent"/"renren" = 内置兜底源）
+        val animeId: String,
+        val animeTitle: String,
+        val episodeId: String,
+        val episodeTitle: String,
+        val offsetSec: Int = 0
+    )
+
+    private fun matchKey(title: String, page: Int, pagePart: String): String =
+        "$title|$page|${pagePart.take(40)}"
+
+    fun danmakuMatchState(c: Context, title: String, page: Int, pagePart: String): DanmakuMatchState? {
+        val s = prefs(c).getString("dm_match_state", null) ?: return null
+        return try {
+            val t = object : TypeToken<MutableMap<String, DanmakuMatchState>>() {}.type
+            val map = gson.fromJson<MutableMap<String, DanmakuMatchState>>(s, t) ?: return null
+            map[matchKey(title, page, pagePart)]
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun setDanmakuMatchState(c: Context, title: String, page: Int, pagePart: String, st: DanmakuMatchState) {
+        val s = prefs(c).getString("dm_match_state", null)
+        val map = try {
+            val t = object : TypeToken<MutableMap<String, DanmakuMatchState>>() {}.type
+            (if (s != null) gson.fromJson<MutableMap<String, DanmakuMatchState>>(s, t) else null)
+                ?: mutableMapOf()
+        } catch (_: Exception) {
+            mutableMapOf()
+        }
+        map[matchKey(title, page, pagePart)] = st
+        // 只保留最近 120 条，避免无限增长（LinkedHashMap 保持插入顺序，淘汰最早的）
+        while (map.size > 120) {
+            val oldest = map.keys.firstOrNull() ?: break
+            map.remove(oldest)
+        }
+        prefs(c).edit().putString("dm_match_state", gson.toJson(map)).apply()
+    }
+
+    fun clearDanmakuMatchState(c: Context, title: String, page: Int, pagePart: String) {
+        val s = prefs(c).getString("dm_match_state", null) ?: return
+        val map = try {
+            val t = object : TypeToken<MutableMap<String, DanmakuMatchState>>() {}.type
+            gson.fromJson<MutableMap<String, DanmakuMatchState>>(s, t) ?: return
+        } catch (_: Exception) {
+            return
+        }
+        map.remove(matchKey(title, page, pagePart))
+        prefs(c).edit().putString("dm_match_state", gson.toJson(map)).apply()
+    }
+
     // ============ 房间销毁（房主与成员全部退出后 5 分钟销毁，销毁后无法用该房间码重建） ============
 
     private fun longMap(c: Context, key: String): MutableMap<String, Long> {

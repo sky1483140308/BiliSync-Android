@@ -1,5 +1,6 @@
 package top.bilisync.clean
 
+import android.icu.text.Transliterator
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -253,5 +254,54 @@ object BiliDanmaku {
         String(Character.toChars(cp))
     } catch (_: Exception) {
         ""
+    }
+
+    // ==================== 弹幕后处理：屏蔽词 + 繁简转换 ====================
+
+    /** 按逗号/换行/分号拆分屏蔽关键词，忽略空白与大小写 */
+    fun parseBlockWords(raw: String): List<String> = raw
+        .split(Regex("[,，、;；\\n\\r]+"))
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() }
+
+    private var toSimplified: Transliterator? = null
+    private var toTraditional: Transliterator? = null
+
+    private fun makeTrans(vararg ids: String): Transliterator? {
+        for (id in ids) {
+            try { return Transliterator.getInstance(id) } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun transliterator(mode: Int): Transliterator? {
+        if (mode == 1) {
+            if (toSimplified == null) toSimplified = makeTrans("Hant-Hans", "Han-Simplified")
+            return toSimplified
+        }
+        if (mode == 2) {
+            if (toTraditional == null) toTraditional = makeTrans("Hans-Hant", "Han-Traditional")
+            return toTraditional
+        }
+        return null
+    }
+
+    /**
+     * 统一后处理：先按屏蔽词过滤，再按 convertMode 做繁简转换。
+     * 0 不转换 / 1 转简体 / 2 转繁体；ICU 不可用时静默跳过转换。
+     * 在 DanmakuView.setItems 之前调用，覆盖 B站 cid 弹幕与后续匹配弹幕。
+     */
+    fun postProcess(items: List<Item>, blockWords: String, convertMode: Int): List<Item> {
+        val words = parseBlockWords(blockWords)
+        val tr = transliterator(convertMode)
+        if (words.isEmpty() && tr == null) return items
+        val out = ArrayList<Item>(items.size)
+        for (it in items) {
+            val lower = it.text.lowercase()
+            if (words.any { lower.contains(it) }) continue
+            val text = if (tr != null) tr.transliterate(it.text) else it.text
+            out.add(if (text == it.text) it else it.copy(text = text))
+        }
+        return out
     }
 }

@@ -29,6 +29,9 @@ class DanmakuView(c: Context) : View(c) {
     }
 
     private val rows = ArrayList<Row>()
+    private var rawItems: List<BiliDanmaku.Item> = emptyList()
+    /** 匹配弹幕时间偏移（毫秒）：影视版与 B站正片片头差，仅对匹配弹幕生效 */
+    var timeOffsetMs: Long = 0L
     private var positionMs = 0L
     private var laidOutW = -1
     private var laidOutH = -1
@@ -121,15 +124,29 @@ class DanmakuView(c: Context) : View(c) {
     }
 
     fun setItems(items: List<BiliDanmaku.Item>) {
+        rawItems = items
+        reprocess()
+    }
+
+    /** 屏蔽词/繁简转换设置变更后，用缓存的原始弹幕重新应用，无需重新拉弹幕 */
+    fun reprocess() {
+        val processed = BiliDanmaku.postProcess(
+            rawItems,
+            LocalStore.danmakuBlockWords(context),
+            LocalStore.danmakuConvertMode(context)
+        )
         rows.clear()
-        for (it in items) {
+        for (it in processed) {
             if (it.text.isEmpty()) continue
-            rows.add(Row(it.timeMs, it.mode, it.color, it.text))
+            val t = (it.timeMs + timeOffsetMs).coerceAtLeast(0L)
+            rows.add(Row(t, it.mode, it.color, it.text))
         }
         rows.sortBy { it.timeMs }
         laidOutW = -1
         invalidate()
     }
+
+    fun rawItemsSnapshot(): List<BiliDanmaku.Item> = rawItems
 
     fun clearItems() {
         rows.clear()
