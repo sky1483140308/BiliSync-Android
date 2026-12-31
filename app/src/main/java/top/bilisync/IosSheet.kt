@@ -158,7 +158,8 @@ object Ios {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(c, Grid.ROW_H)
-            setPadding(dp(c, 12), dp(c, 10), dp(c, if (chevron && trailing == null) 12 else Grid.PAD_X), dp(c, 10))
+            // 8dp 网格：左右统一 16，垂直 8，行高由 ROW_H 兜底
+            setPadding(dp(c, Grid.PAD_X), dp(c, 8), dp(c, Grid.PAD_X), dp(c, 8))
             if (onClick != null) {
                 isClickable = true
                 IosUi.ripple(c)?.let { foreground = it }
@@ -185,7 +186,7 @@ object Ios {
         }
         col.addView(tv(c, title, titleSize, titleColor ?: if (destructive) RED else LABEL))
         if (subtitle != null) col.addView(tv(c, subtitle, subtitleSize, SUBTITLE).apply {
-            setPadding(0, dp(c, 3), 0, 0)
+            setPadding(0, dp(c, 4), 0, 0)
         })
         row.addView(col)
         if (value != null) row.addView(tv(c, value, valueSize, SECONDARY).apply {
@@ -217,7 +218,7 @@ object Ios {
         val outer = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             minimumHeight = dp(c, Grid.ROW_H)
-            setPadding(dp(c, 12), dp(c, 10), dp(c, Grid.PAD_X), dp(c, 10))
+            setPadding(dp(c, Grid.PAD_X), dp(c, 8), dp(c, Grid.PAD_X), dp(c, 8))
             if (onClick != null) {
                 isClickable = true
                 IosUi.ripple(c)?.let { foreground = it }
@@ -244,7 +245,7 @@ object Ios {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(c, 3) }
+                ).apply { topMargin = dp(c, 4) }
             }
             if (hasIcon) subRow.addView(View(c).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(c, Grid.ICON_W), dp(c, Grid.ICON_W)).apply {
@@ -279,7 +280,7 @@ object Ios {
             isSingleLine = singleLine
             background = null
             if (maxLen > 0) filters = arrayOf(InputFilter.LengthFilter(maxLen))
-            setPadding(dp(c, 16), dp(c, 14), dp(c, 16), dp(c, 14))
+            setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12))
             inputType = InputType.TYPE_CLASS_TEXT
             imeOptions = if (singleLine) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_FLAG_NO_ENTER_ACTION
             layoutParams = LinearLayout.LayoutParams(
@@ -301,7 +302,7 @@ object Ios {
                 cornerRadius = dpf(c, 12).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(c, 50)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(c, Grid.ROW_H)
             ).apply {
                 leftMargin = dp(c, 16)
                 rightMargin = dp(c, 16)
@@ -319,7 +320,7 @@ object Ios {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, Type.BODY)
             setTextColor(color)
             includeFontPadding = false
-            minimumHeight = dp(c, 50)
+            minimumHeight = dp(c, Grid.ROW_H)
             gravity = Gravity.CENTER
             isClickable = true
             IosUi.ripple(c)?.let { foreground = it }
@@ -370,7 +371,8 @@ class IosSwitch(c: Context) : View(c) {
         animate().cancel()
         val target = if (checked) 1f else 0f
         android.animation.ValueAnimator.ofFloat(anim, target).apply {
-            duration = 180
+            duration = 220
+            interpolator = Ios.SPRING_SOFT
             addUpdateListener { anim = it.animatedValue as Float; invalidate() }
             start()
         }
@@ -534,14 +536,14 @@ class IosSheet private constructor(private val act: Activity) {
         val c = act
         navTitle.text = title
         body.addView(Ios.tv(c, title, Ios.Type.TITLE, Ios.LABEL, 2).apply {
-            setPadding(Ios.dp(c, 20), Ios.dp(c, 6), Ios.dp(c, 20), 0)
+            setPadding(Ios.dp(c, Ios.Grid.PAD_X), Ios.dp(c, 8), Ios.dp(c, Ios.Grid.PAD_X), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         })
         if (subtitle != null) {
             body.addView(Ios.tv(c, subtitle, Ios.Type.SUB, Ios.SUBTITLE).apply {
-                setPadding(Ios.dp(c, 20), Ios.dp(c, 8), Ios.dp(c, 20), 0)
+                setPadding(Ios.dp(c, Ios.Grid.PAD_X), Ios.dp(c, 8), Ios.dp(c, Ios.Grid.PAD_X), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
@@ -555,7 +557,7 @@ class IosSheet private constructor(private val act: Activity) {
         val c = act
         if (title != null) {
             body.addView(Ios.tv(c, title, Ios.Type.CAPTION, Ios.SUBTITLE).apply {
-                setPadding(Ios.dp(c, 20), Ios.dp(c, Ios.Grid.SECTION_GAP), Ios.dp(c, 20), Ios.dp(c, 7))
+                setPadding(Ios.dp(c, Ios.Grid.PAD_X), Ios.dp(c, Ios.Grid.SECTION_GAP), Ios.dp(c, Ios.Grid.PAD_X), Ios.dp(c, 8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
@@ -568,7 +570,7 @@ class IosSheet private constructor(private val act: Activity) {
         val card = Ios.card(c)
         card.layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = Ios.dp(c, 14); rightMargin = Ios.dp(c, 14) }
+        ).apply { leftMargin = Ios.dp(c, Ios.Grid.PAD_X); rightMargin = Ios.dp(c, Ios.Grid.PAD_X) }
         body.addView(card)
         return card
     }
@@ -582,7 +584,7 @@ class IosSheet private constructor(private val act: Activity) {
 
     fun footer(text: String): IosSheet {
         body.addView(Ios.tv(act, text, Ios.Type.CAPTION, Ios.SUBTITLE).apply {
-            setPadding(Ios.dp(act, 20), Ios.dp(act, 8), Ios.dp(act, 20), 0)
+            setPadding(Ios.dp(act, Ios.Grid.PAD_X), Ios.dp(act, 8), Ios.dp(act, Ios.Grid.PAD_X), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -695,24 +697,24 @@ object IosAlert {
         val card = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xFFF7F7F8.toInt())
-                cornerRadius = Ios.dpf(c, 14).toFloat()
+                setColor(Ios.CARD)
+                cornerRadius = Ios.dpf(c, 16).toFloat()
             }
             clipToOutline = true
             isClickable = true
             layoutParams = FrameLayout.LayoutParams(Ios.dp(c, 272), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         }
-        val titleTv = Ios.tv(c, title, 17f, Ios.LABEL, 2).apply {
+        val titleTv = Ios.tv(c, title, Ios.Type.BODY, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
-            setPadding(Ios.dp(c, 18), Ios.dp(c, 19), Ios.dp(c, 18), if (message == null) Ios.dp(c, 19) else Ios.dp(c, 5))
+            setPadding(Ios.dp(c, 16), Ios.dp(c, 16), Ios.dp(c, 16), if (message == null) Ios.dp(c, 16) else Ios.dp(c, 4))
         }
         card.addView(titleTv, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         if (message != null) {
-            val msgTv = Ios.tv(c, message, 13f, 0xFF3C3C43.toInt()).apply {
+            val msgTv = Ios.tv(c, message, Ios.Type.SUB, Ios.SECONDARY).apply {
                 gravity = Gravity.CENTER
-                setPadding(Ios.dp(c, 18), 0, Ios.dp(c, 18), Ios.dp(c, 18))
+                setPadding(Ios.dp(c, 16), 0, Ios.dp(c, 16), Ios.dp(c, 16))
                 setLineSpacing(Ios.dpf(c, 2f).toFloat(), 1.12f)
             }
             card.addView(msgTv, LinearLayout.LayoutParams(
@@ -720,16 +722,16 @@ object IosAlert {
             ))
         }
         card.addView(View(c).apply {
-            setBackgroundColor(0xFFD3D3D8.toInt())
+            setBackgroundColor(Ios.SEP)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, Ios.dpf(c, 0.5f)))
         })
 
         val btnRow = LinearLayout(c).apply {
             orientation = if (negative != null) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 40))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 44))
         }
         fun btn(label: String, color: Int, weight: Int, onClick: (() -> Unit)?): TextView =
-            Ios.tv(c, label, 17f, color, weight).apply {
+            Ios.tv(c, label, Ios.Type.BODY, color, weight).apply {
                 gravity = Gravity.CENTER
                 isClickable = true
                 setOnClickListener { dlg.dismiss(); onClick?.invoke() }
@@ -737,7 +739,7 @@ object IosAlert {
         if (negative != null) {
             btnRow.addView(btn(negative, Ios.BLUE, 0, onNegative), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             btnRow.addView(View(c).apply {
-                setBackgroundColor(0xFFD3D3D8.toInt())
+                setBackgroundColor(Ios.SEP)
                 layoutParams = LinearLayout.LayoutParams(maxOf(1, Ios.dpf(c, 0.5f)), ViewGroup.LayoutParams.MATCH_PARENT)
             })
             btnRow.addView(btn(positive, if (destructive) Ios.RED else Ios.BLUE, 2, onPositive), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
@@ -788,19 +790,19 @@ object IosActionSheet {
             val head = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(Ios.dp(c, 16), Ios.dp(c, 14), Ios.dp(c, 16), Ios.dp(c, 14))
+                setPadding(Ios.dp(c, 16), Ios.dp(c, 16), Ios.dp(c, 16), Ios.dp(c, 16))
                 background = GradientDrawable().apply {
-                    setColor(0xF2F9F9F9.toInt())
-                    cornerRadius = Ios.dpf(c, 14).toFloat()
+                    setColor(Ios.CARD)
+                    cornerRadius = Ios.dpf(c, 16).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = Ios.dp(c, 8) }
             }
-            if (title != null) head.addView(Ios.tv(c, title, 13f, Ios.SUBTITLE, 1).apply { gravity = Gravity.CENTER })
-            if (message != null) head.addView(Ios.tv(c, message, 13f, Ios.SUBTITLE).apply {
+            if (title != null) head.addView(Ios.tv(c, title, Ios.Type.CAPTION, Ios.SUBTITLE, 1).apply { gravity = Gravity.CENTER })
+            if (message != null) head.addView(Ios.tv(c, message, Ios.Type.CAPTION, Ios.SUBTITLE).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, Ios.dp(c, 3), 0, 0)
+                setPadding(0, Ios.dp(c, 4), 0, 0)
             })
             wrap.addView(head)
         }
@@ -808,8 +810,8 @@ object IosActionSheet {
         val card = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xF7FFFFFF.toInt())
-                cornerRadius = Ios.dpf(c, 14).toFloat()
+                setColor(Ios.CARD)
+                cornerRadius = Ios.dpf(c, 16).toFloat()
             }
             clipToOutline = true
         }
@@ -818,31 +820,32 @@ object IosActionSheet {
                 setBackgroundColor(Ios.SEP)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxOf(1, Ios.dpf(c, 0.5f)))
             })
-            card.addView(Ios.tv(c, a.label, 20f, if (a.destructive) Ios.RED else Ios.BLUE).apply {
+            card.addView(Ios.tv(c, a.label, Ios.Type.TITLE, if (a.destructive) Ios.RED else Ios.BLUE).apply {
                 gravity = Gravity.CENTER
-                minimumHeight = Ios.dp(c, 57)
+                minimumHeight = Ios.dp(c, 56)
                 isClickable = true
                 IosUi.ripple(c)?.let { foreground = it }
                 setOnClickListener { dlg.dismiss(); a.onClick() }
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 57)))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 56)))
         }
         wrap.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val cancel = TextView(c).apply {
             text = cancelLabel
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Ios.Type.TITLE)
             setTextColor(Ios.BLUE)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             includeFontPadding = false
             background = GradientDrawable().apply {
-                setColor(0xFFFFFFFF.toInt())
-                cornerRadius = Ios.dpf(c, 14).toFloat()
+                setColor(Ios.CARD)
+                cornerRadius = Ios.dpf(c, 16).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 57)
+                ViewGroup.LayoutParams.MATCH_PARENT, Ios.dp(c, 56)
             ).apply { topMargin = Ios.dp(c, 8) }
             isClickable = true
+            IosUi.ripple(c)?.let { foreground = it }
             setOnClickListener { dlg.dismiss() }
         }
         wrap.addView(cancel)
@@ -875,7 +878,7 @@ object IosPicker {
         options.forEachIndexed { i, label ->
             val row = Ios.row(
                 act, label,
-                trailing = if (i == selectedIndex) Ios.tv(act, "✓", 18f, Ios.BLUE, 2) else null,
+                trailing = if (i == selectedIndex) Ios.tv(act, "✓", Ios.Type.BODY, Ios.BLUE, 2) else null,
                 onClick = {
                     sheet.dismiss()
                     onSelect(i)

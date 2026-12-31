@@ -39,8 +39,8 @@ object QuarkBrowserSheet {
 
         // ---- Cookie 输入区（默认折叠） ----
         val cookieWrap = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        cookieWrap.addView(Ios.tv(act, "登录", 13f, Ios.SUBTITLE).apply {
-            setPadding(dp(act, 32), dp(act, 26), dp(act, 32), dp(act, 7))
+        cookieWrap.addView(Ios.tv(act, "登录", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+            setPadding(dp(act, 32), dp(act, 24), dp(act, 32), dp(act, 8))
         })
         val cookieCard = Ios.card(act)
         val etCookie = EditText(act).apply {
@@ -48,12 +48,12 @@ object QuarkBrowserSheet {
             setHintTextColor(Ios.TERTIARY)
             setTextColor(Ios.LABEL)
             setText(LocalStore.quarkCookie(act))
-            textSize = 15f
+            textSize = Ios.Type.BODY
             minLines = 2
             maxLines = 4
             inputType = InputType.TYPE_CLASS_TEXT
             includeFontPadding = false
-            setPadding(dp(act, 16), dp(act, 14), dp(act, 16), dp(act, 14))
+            setPadding(dp(act, 16), dp(act, 12), dp(act, 16), dp(act, 12))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         cookieCard.addView(etCookie)
@@ -69,13 +69,13 @@ object QuarkBrowserSheet {
         }.apply { setTextColor(AppUi.ON_PRIMARY) }
         cookieWrap.addView(btnScan, 1, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { leftMargin = dp(act, 16); rightMargin = dp(act, 16); bottomMargin = dp(act, 6) })
-        cookieWrap.addView(Ios.tv(act, "或手动粘贴 Cookie（备用）", 13f, Ios.SUBTITLE).apply {
-            setPadding(dp(act, 32), 0, dp(act, 32), dp(act, 6))
+        ).apply { leftMargin = dp(act, 16); rightMargin = dp(act, 16); bottomMargin = dp(act, 8) })
+        cookieWrap.addView(Ios.tv(act, "或手动粘贴 Cookie（备用）", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+            setPadding(dp(act, 32), 0, dp(act, 32), dp(act, 8))
         }, 2)
         cookieWrap.addView(Ios.tv(act,
             "获取方式：Chrome 登录 pan.quark.cn → F12 → Network → 点任意 drive-pc.quark.cn 请求 → 复制 Request Headers 里 Cookie 冒号后的完整值。",
-            13f, Ios.SUBTITLE
+            Ios.Type.CAPTION, Ios.SUBTITLE
         ).apply { setPadding(dp(act, 32), dp(act, 8), dp(act, 32), 0) })
         sheet.add(cookieWrap)
 
@@ -92,8 +92,8 @@ object QuarkBrowserSheet {
                 setColor(Ios.FILL)
                 cornerRadius = Ios.dpf(act, 10).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(0, dp(act, 38), 1f)
-            setPadding(dp(act, 10), 0, dp(act, 6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, dp(act, 40), 1f)
+            setPadding(dp(act, 12), 0, dp(act, 4), 0)
         }
         searchInput.addView(ImageView(act).apply {
             setImageDrawable(GlyphDrawable("search", Ios.SUBTITLE, dp(act, 16).toFloat()))
@@ -103,7 +103,7 @@ object QuarkBrowserSheet {
             hint = "搜索文件名 / 片名（全盘）"
             setHintTextColor(Ios.TERTIARY)
             setTextColor(Ios.LABEL)
-            textSize = 15f
+            textSize = Ios.Type.BODY
             isSingleLine = true
             background = null
             includeFontPadding = false
@@ -114,11 +114,13 @@ object QuarkBrowserSheet {
         searchInput.addView(etSearch)
         val btnClear = TextView(act).apply {
             text = "✕"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Ios.Type.CAPTION)
             setTextColor(Ios.SUBTITLE)
             gravity = Gravity.CENTER
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(dp(act, 28), dp(act, 28))
+            layoutParams = LinearLayout.LayoutParams(dp(act, 36), dp(act, 36))
+            isClickable = true
+            IosUi.ripple(act)?.let { foreground = it }
             setOnClickListener { etSearch.setText("") }
         }
         searchInput.addView(btnClear)
@@ -132,8 +134,8 @@ object QuarkBrowserSheet {
         sheet.add(searchBar)
 
         // ---- 状态行 ----
-        val tvStatus = Ios.tv(act, "", 13f, Ios.SUBTITLE).apply {
-            setPadding(dp(act, 20), dp(act, 18), dp(act, 20), dp(act, 6))
+        val tvStatus = Ios.tv(act, "", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+            setPadding(dp(act, 16), dp(act, 16), dp(act, 16), dp(act, 8))
         }
         sheet.add(tvStatus)
 
@@ -145,7 +147,7 @@ object QuarkBrowserSheet {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Ios.CARD)
-                cornerRadius = Ios.dpf(act, 12).toFloat()
+                cornerRadius = Ios.dpf(act, Ios.Grid.CARD_R).toFloat()
             }
             clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(
@@ -157,7 +159,7 @@ object QuarkBrowserSheet {
 
         // ---- 底部换 Cookie 入口 ----
         var toggleCookie: (() -> Unit)? = null
-        sheet.addTop(18, Ios.card(act).apply {
+        sheet.addTop(16, Ios.card(act).apply {
             Ios.addRow(this, Ios.cardTextButton(act, "更换 Cookie") { toggleCookie?.invoke() })
         })
         sheet.show()
@@ -219,20 +221,20 @@ object QuarkBrowserSheet {
                     addRow(LinearLayout(act).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = android.view.Gravity.CENTER_VERTICAL
-                        minimumHeight = dp(act, 60)
-                        setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 10))
+                        minimumHeight = dp(act, 56)
+                        setPadding(dp(act, 16), dp(act, 8), dp(act, 16), dp(act, 8))
                         isClickable = true
                         IosUi.ripple(act)?.let { foreground = it }
                         addView(android.widget.ImageView(act).apply {
                             setImageDrawable(GlyphDrawable("film", Ios.BLUE, dp(act, 20).toFloat()))
-                            layoutParams = LinearLayout.LayoutParams(dp(act, 22), dp(act, 22)).apply { rightMargin = dp(act, 12) }
+                            layoutParams = LinearLayout.LayoutParams(dp(act, 24), dp(act, 24)).apply { rightMargin = dp(act, 12) }
                         })
                         addView(LinearLayout(act).apply {
                             orientation = LinearLayout.VERTICAL
                             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                            addView(Ios.tv(act, "作为分 P 播放本目录 · ${series.size} 集", 15f, Ios.LABEL))
-                            addView(Ios.tv(act, "$firstLabel → $lastLabel · 按集数排序，仅房主可切 P", 12f, Ios.SUBTITLE).apply {
-                                setPadding(0, dp(act, 2), 0, 0)
+                            addView(Ios.tv(act, "作为分 P 播放本目录 · ${series.size} 集", Ios.Type.BODY, Ios.LABEL))
+                            addView(Ios.tv(act, "$firstLabel → $lastLabel · 按集数排序，仅房主可切 P", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+                                setPadding(0, dp(act, 4), 0, 0)
                             })
                         })
                         setOnClickListener {
@@ -255,8 +257,10 @@ object QuarkBrowserSheet {
             if (visible.isEmpty()) {
                 if (!append) listBox.addView(Ios.tv(act,
                     if (isSearch) "没有找到匹配「$searchKeyword」的文件" else "该目录没有可播放的文件",
-                    15f, Ios.SUBTITLE).apply {
-                    setPadding(dp(act, 16), dp(act, 20), dp(act, 16), dp(act, 20))
+                    Ios.Type.SUB, Ios.SUBTITLE).apply {
+                    minimumHeight = dp(act, Ios.Grid.ROW_H)
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(act, 16), dp(act, 8), dp(act, 16), dp(act, 8))
                 })
                 sheet.resizeToContent()
                 return
@@ -266,21 +270,21 @@ object QuarkBrowserSheet {
                 val row = LinearLayout(act).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = android.view.Gravity.CENTER_VERTICAL
-                    minimumHeight = dp(act, 50)
-                    setPadding(dp(act, 16), dp(act, 10), dp(act, 16), dp(act, 10))
+                    minimumHeight = dp(act, Ios.Grid.ROW_H)
+                    setPadding(dp(act, 16), dp(act, 8), dp(act, 16), dp(act, 8))
                     isClickable = true
                     IosUi.ripple(act)?.let { foreground = it }
                 }
                 row.addView(android.widget.ImageView(act).apply {
-                    setImageDrawable(GlyphDrawable(if (f.isDir) "grid" else "film", if (f.isDir) Ios.TERTIARY else Ios.BLUE, dp(act, 19).toFloat()))
-                    layoutParams = LinearLayout.LayoutParams(dp(act, 19), dp(act, 19)).apply { rightMargin = dp(act, 12) }
+                    setImageDrawable(GlyphDrawable(if (f.isDir) "grid" else "film", if (f.isDir) Ios.TERTIARY else Ios.BLUE, dp(act, 20).toFloat()))
+                    layoutParams = LinearLayout.LayoutParams(dp(act, 24), dp(act, 24)).apply { rightMargin = dp(act, 12) }
                 })
-                row.addView(Ios.tv(act, f.name, 17f, Ios.LABEL).apply {
+                row.addView(Ios.tv(act, f.name, Ios.Type.BODY, Ios.LABEL).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
                 })
-                row.addView(Ios.tv(act, sizeTxt, 13f, Ios.SUBTITLE).apply { setPadding(dp(act, 8), 0, 0, 0) })
+                row.addView(Ios.tv(act, sizeTxt, Ios.Type.CAPTION, Ios.SUBTITLE).apply { setPadding(dp(act, 8), 0, 0, 0) })
                 if (f.isDir) row.addView(android.widget.ImageView(act).apply {
                     setImageDrawable(GlyphDrawable("chevronRight", Ios.TERTIARY, dp(act, 14).toFloat()))
                     layoutParams = LinearLayout.LayoutParams(dp(act, 14), dp(act, 14)).apply { leftMargin = dp(act, 6) }
@@ -452,7 +456,7 @@ object QuarkBrowserSheet {
         val qrBox = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(act, 22), 0, dp(act, 18))
+            setPadding(0, dp(act, 24), 0, dp(act, 16))
         }
         val iv = ImageView(act).apply {
             layoutParams = LinearLayout.LayoutParams(dp(act, 200), dp(act, 200))
@@ -460,16 +464,16 @@ object QuarkBrowserSheet {
             setPadding(dp(act, 8), dp(act, 8), dp(act, 8), dp(act, 8))
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        val tv = Ios.tv(act, "正在生成二维码…", 14f, Ios.LABEL).apply {
+        val tv = Ios.tv(act, "正在生成二维码…", Ios.Type.SUB, Ios.LABEL).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(act, 14), 0, 0)
+            setPadding(0, dp(act, 16), 0, 0)
         }
         qrBox.addView(iv); qrBox.addView(tv)
         qrCard.addView(qrBox, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        Ios.addRow(qrCard, Ios.tv(act, "打开手机「夸克 App」→ 扫一扫 → 确认登录。过期可点下方刷新。", 12f, Ios.SUBTITLE).apply {
+        Ios.addRow(qrCard, Ios.tv(act, "打开手机「夸克 App」→ 扫一扫 → 确认登录。过期可点下方刷新。", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(act, 16), dp(act, 2), dp(act, 16), dp(act, 14))
+            setPadding(dp(act, 16), dp(act, 4), dp(act, 16), dp(act, 16))
         })
         sheet.footer("二维码约 5 分钟有效 · 关闭请点右上角 ✕")
         val btnCard = sheet.section(null)

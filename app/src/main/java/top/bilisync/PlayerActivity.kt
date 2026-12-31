@@ -2366,7 +2366,7 @@ class PlayerActivity : Activity() {
         val passArea = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(16), dp(16), dp(16), dp(8))
             isClickable = true
             foreground = IosUi.ripple(this@PlayerActivity)
             setOnClickListener {
@@ -2374,13 +2374,13 @@ class PlayerActivity : Activity() {
                 toast("进房口令 $passcode 已复制")
             }
         }
-        passArea.addView(Ios.tv(this, if (hasPin) "进房口令（点击复制）" else "房间码（点击复制）", 12.5f, Ios.SECONDARY).apply {
+        passArea.addView(Ios.tv(this, if (hasPin) "进房口令（点击复制）" else "房间码（点击复制）", Ios.Type.CAPTION, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
         })
-        passArea.addView(Ios.tv(this, passcode, 26f, Ios.LABEL, 2).apply {
+        passArea.addView(Ios.tv(this, passcode, Ios.Type.VALUE, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.06f
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(8), 0, dp(8))
         })
         mainCard.addView(passArea)
         mainCard.addView(Ios.hairline(this))
@@ -2437,9 +2437,9 @@ class PlayerActivity : Activity() {
         }
         Ios.addRow(inputCard, et, 0)
 
-        val tvErr = Ios.tv(this, "", 13f, Ios.RED).apply {
+        val tvErr = Ios.tv(this, "", Ios.Type.CAPTION, Ios.RED).apply {
             visibility = View.GONE
-            setPadding(dp(32), dp(10), dp(32), 0)
+            setPadding(dp(32), dp(8), dp(32), 0)
         }
         sheet.add(tvErr)
         fun showErr(msg: String) {
@@ -3289,17 +3289,20 @@ class PlayerActivity : Activity() {
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(12), dp(12))
+            setPadding(dp(16), dp(8), dp(8), dp(8))
         }
         val headText = if (useSeason) {
             val prefix = if (r.seasonTitle.isNotEmpty()) "${r.seasonTitle} " else "合集 "
             "$prefix${r.seasonIndex}/${r.seasonEpisodes.size}"
         } else "选集 $pageIndex/${r.pages.size}"
-        head.addView(Ios.tv(this, headText, 17f, Ios.LABEL, 2),
+        head.addView(Ios.tv(this, headText, Ios.Type.BODY, Ios.LABEL, 2),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        head.addView(Ios.tv(this, "关闭", 15f, AppUi.TEXT2, 1).apply {
+        head.addView(Ios.tv(this, "关闭", Ios.Type.SUB, AppUi.TEXT2, 1).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             isClickable = true
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            foreground = AppUi.rippleBorderless()
             setOnClickListener { hidePartsPanel() }
         })
         panel.addView(head)
@@ -3315,7 +3318,8 @@ class PlayerActivity : Activity() {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(14), dp(11), dp(12), dp(11))
+                    minimumHeight = dp(Ios.Grid.ROW_H)
+                    setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
                     isClickable = true
                     AppUi.pressable(this, 0)
                     setOnClickListener {
@@ -3323,22 +3327,24 @@ class PlayerActivity : Activity() {
                         if (!on) switchSeasonEpisode(ep.index)
                     }
                 }
-                row.addView(Ios.tv(this, "${ep.index}", 13f, if (on) AppUi.ACCENT else AppUi.TEXT2, 1).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT)
+                row.addView(Ios.tv(this, "${ep.index}", Ios.Type.CAPTION, if (on) AppUi.ACCENT else AppUi.TEXT2, 1).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT)
                 })
-                row.addView(Ios.tv(this, ep.title.ifBlank { ep.part.ifBlank { "第 ${ep.index} 集" } }, 15f, AppUi.TEXT1).apply {
+                row.addView(Ios.tv(this, ep.title.ifBlank { ep.part.ifBlank { "第 ${ep.index} 集" } }, Ios.Type.BODY, AppUi.TEXT1).apply {
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = dp(12)
+                    }
                 })
                 if (ep.duration > 0) {
-                    row.addView(Ios.tv(this, fmtHistDur(ep.duration), 13f, AppUi.TEXT3).apply {
-                        setPadding(dp(6), 0, 0, 0)
+                    row.addView(Ios.tv(this, fmtHistDur(ep.duration), Ios.Type.CAPTION, AppUi.TEXT3).apply {
+                        setPadding(dp(8), 0, 0, 0)
                     })
                 }
                 if (on) {
-                    row.addView(Ios.tv(this, "播放中", 13f, Ios.BLUE, 1).apply {
-                        setPadding(dp(6), 0, 0, 0)
+                    row.addView(Ios.tv(this, "播放中", Ios.Type.CAPTION, Ios.BLUE, 1).apply {
+                        setPadding(dp(8), 0, 0, 0)
                     })
                 }
                 list.addView(row, LinearLayout.LayoutParams(
@@ -3352,7 +3358,8 @@ class PlayerActivity : Activity() {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(14), dp(11), dp(12), dp(11))
+                    minimumHeight = dp(Ios.Grid.ROW_H)
+                    setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
                     isClickable = true
                     AppUi.pressable(this, 0)
                     setOnClickListener {
@@ -3360,22 +3367,24 @@ class PlayerActivity : Activity() {
                         if (!on) switchPage(p.page)
                     }
                 }
-                row.addView(Ios.tv(this, "P${p.page}", 13f, if (on) AppUi.ACCENT else AppUi.TEXT2, 1).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT)
+                row.addView(Ios.tv(this, "P${p.page}", Ios.Type.CAPTION, if (on) AppUi.ACCENT else AppUi.TEXT2, 1).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT)
                 })
-                row.addView(Ios.tv(this, p.part.ifBlank { "第 ${p.page} P" }, 15f, AppUi.TEXT1).apply {
+                row.addView(Ios.tv(this, p.part.ifBlank { "第 ${p.page} P" }, Ios.Type.BODY, AppUi.TEXT1).apply {
                     maxLines = 2
                     ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = dp(12)
+                    }
                 })
                 if (p.duration > 0) {
-                    row.addView(Ios.tv(this, fmtHistDur(p.duration), 13f, AppUi.TEXT3).apply {
-                        setPadding(dp(6), 0, 0, 0)
+                    row.addView(Ios.tv(this, fmtHistDur(p.duration), Ios.Type.CAPTION, AppUi.TEXT3).apply {
+                        setPadding(dp(8), 0, 0, 0)
                     })
                 }
                 if (on) {
-                    row.addView(Ios.tv(this, "播放中", 13f, Ios.BLUE, 1).apply {
-                        setPadding(dp(6), 0, 0, 0)
+                    row.addView(Ios.tv(this, "播放中", Ios.Type.CAPTION, Ios.BLUE, 1).apply {
+                        setPadding(dp(8), 0, 0, 0)
                     })
                 }
                 list.addView(row, LinearLayout.LayoutParams(

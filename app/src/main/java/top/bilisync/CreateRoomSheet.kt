@@ -38,7 +38,7 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable().apply {
             setColor(Ios.CARD)
-            cornerRadius = Ios.dpf(act, 12).toFloat()
+            cornerRadius = Ios.dpf(act, Ios.Grid.CARD_R).toFloat()
         }
         clipToOutline = true
         layoutParams = LinearLayout.LayoutParams(
@@ -102,9 +102,9 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         this.sheet = sheet
         sheet.translationY = sheetHeight.toFloat()
 
-        // 顶部：拖动条 + 关闭按钮
+        // 顶部：拖动条 + 关闭按钮（关闭按钮热区 44dp，视觉圆 30dp）
         val topBar = FrameLayout(act).apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
         }
         topBar.addView(View(act).apply {
             background = GradientDrawable().apply {
@@ -113,21 +113,25 @@ class CreateRoomSheet private constructor(private val act: Activity) {
             }
             layoutParams = FrameLayout.LayoutParams(dp(38), dp(5), Gravity.CENTER).apply { topMargin = dp(10) }
         })
-        topBar.addView(TextView(act).apply {
-            text = "✕"
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(0xFF6D6D72.toInt())
-            includeFontPadding = false
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Ios.FILL)
-            }
-            layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                rightMargin = dp(14)
+        topBar.addView(FrameLayout(act).apply {
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+                rightMargin = dp(8)
             }
             isClickable = true
+            foreground = IosUi.ripple(act)
             setOnClickListener { close() }
+            addView(TextView(act).apply {
+                text = "✕"
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, Ios.Type.CAPTION)
+                setTextColor(Ios.SUBTITLE)
+                includeFontPadding = false
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Ios.FILL)
+                }
+                layoutParams = FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
+            })
         })
         sheet.addView(topBar)
 
@@ -144,11 +148,11 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         sheet.addView(scroll, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 
         // Header
-        col.addView(Ios.tv(act, "开个房间", 32f, Ios.LABEL, 2).apply {
-            setPadding(dp(6), 0, dp(6), 0)
+        col.addView(Ios.tv(act, "开个房间", Ios.Type.VALUE, Ios.LABEL, 2).apply {
+            setPadding(dp(8), 0, dp(8), 0)
         })
-        col.addView(Ios.tv(act, "先选片从哪来，选好视频就能生成房间码", 15f, Ios.SUBTITLE).apply {
-            setPadding(dp(6), dp(8), dp(6), dp(18))
+        col.addView(Ios.tv(act, "先选片从哪来，选好视频就能生成房间码", Ios.Type.SUB, Ios.SUBTITLE).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(16))
         })
 
         // 片源：B 站视频解析
@@ -168,7 +172,7 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         col.addView(sourceCard)
 
         // 邀请链接填写（可展开）
-        col.addView(View(act).apply { layoutParams = LinearLayout.LayoutParams(1, dp(18)) })
+        col.addView(View(act).apply { layoutParams = LinearLayout.LayoutParams(1, dp(16)) })
         val expandBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         val chevron = ImageView(act).apply {
             setImageDrawable(GlyphDrawable("chevronDown", Ios.TERTIARY, dp(15).toFloat()))
@@ -200,11 +204,9 @@ class CreateRoomSheet private constructor(private val act: Activity) {
             val raw = etLink.text.toString().trim()
             if (raw.isEmpty()) Toast.makeText(act, "请先粘贴邀请链接或视频直链", Toast.LENGTH_SHORT).show()
             else { close(); onInviteLink(raw) }
-        }.apply {
-            setPadding(dp(14), dp(14), dp(14), dp(14))
         }
-        expandBox.addView(btnFill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
-            topMargin = dp(10)
+        expandBox.addView(btnFill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(Ios.Grid.ROW_H)).apply {
+            topMargin = dp(8)
         })
 
         val linkGroup = whiteCard()
@@ -213,7 +215,7 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         col.addView(linkGroup)
 
         // 体验片
-        col.addView(Ios.tv(act, "没想好看什么？先用体验片试试", 13f, Ios.SUBTITLE).apply {
+        col.addView(Ios.tv(act, "没想好看什么？先用体验片试试", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
             setPadding(dp(16), dp(24), dp(16), dp(8))
         })
         val demoCard = whiteCard()
@@ -222,7 +224,7 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         col.addView(demoCard)
 
         // 预览播放器（16:9）
-        col.addView(View(act).apply { layoutParams = LinearLayout.LayoutParams(1, dp(22)) })
+        col.addView(View(act).apply { layoutParams = LinearLayout.LayoutParams(1, dp(24)) })
         val previewW = dm.widthPixels - dp(32)
         val previewH = (previewW * 9f / 16f).toInt()
         col.addView(PreviewPlayerView(act, selected != null, "02:15").apply {
@@ -230,10 +232,12 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         })
 
         // 选片帮助
-        col.addView(Ios.tv(act, "选片帮助", 15f, Ios.BLUE).apply {
+        col.addView(Ios.tv(act, "选片帮助", Ios.Type.SUB, Ios.BLUE, 1).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(20), dp(8), dp(8))
+            minimumHeight = dp(44)
+            setPadding(dp(8), dp(12), dp(8), dp(8))
             isClickable = true
+            foreground = IosUi.ripple(act)
             setOnClickListener { close(); onHelp() }
         })
 
@@ -250,8 +254,8 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         val row = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(58)
-            setPadding(dp(16), dp(11), dp(14), dp(11))
+            minimumHeight = dp(Ios.Grid.ROW_H)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             isClickable = true
             IosUi.ripple(act)?.let { foreground = it }
             setOnClickListener { onClick() }
@@ -259,24 +263,24 @@ class CreateRoomSheet private constructor(private val act: Activity) {
         row.addView(TextView(act).apply {
             text = ch
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(0xFF8A8A8E.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Ios.Type.BODY)
+            setTextColor(Ios.SUBTITLE)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             includeFontPadding = false
             background = GradientDrawable().apply {
                 setColor(Ios.FILL)
-                cornerRadius = Ios.dpf(act, 9).toFloat()
+                cornerRadius = Ios.dpf(act, 10).toFloat()
             }
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(12) }
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(12) }
         })
         val col = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        col.addView(Ios.tv(act, title, 17f, Ios.LABEL))
-        col.addView(Ios.tv(act, sub, 13f, Ios.SUBTITLE).apply { setPadding(0, dp(2), 0, 0) })
+        col.addView(Ios.tv(act, title, Ios.Type.BODY, Ios.LABEL))
+        col.addView(Ios.tv(act, sub, Ios.Type.CAPTION, Ios.SUBTITLE).apply { setPadding(0, dp(4), 0, 0) })
         row.addView(col)
-        row.addView(Ios.tv(act, "开房", 17f, Ios.BLUE))
+        row.addView(Ios.tv(act, "开房", Ios.Type.SUB, Ios.BLUE, 1))
         return row
     }
 

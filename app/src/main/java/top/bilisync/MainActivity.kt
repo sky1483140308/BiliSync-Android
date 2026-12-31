@@ -1463,13 +1463,15 @@ class MainActivity : Activity() {
             background = AppUi.rounded(this@MainActivity, 0xFFC5C5C7.toInt(), 2)
         })
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(Ios.tv(this, "房间消息", 24f, Ios.LABEL, 2).apply {
+        head.addView(Ios.tv(this, "房间消息", Ios.Type.TITLE, Ios.LABEL, 2).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
-        head.addView(Ios.tv(this, "邀请好友", 15f, Ios.BLUE, 1).apply {
+        head.addView(Ios.tv(this, "邀请好友", Ios.Type.SUB, Ios.BLUE, 1).apply {
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(7), dp(4), dp(7))
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(8), dp(8), dp(8))
             isClickable = true
+            foreground = IosUi.ripple(this@MainActivity)
             setOnClickListener { showInviteDialog(null) }
         })
         root.addView(head)
@@ -1479,16 +1481,16 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(10), 0, 0)
         }
-        tvHint = Ios.tv(this, "尚未加入房间", 13f, Ios.SUBTITLE)
+        tvHint = Ios.tv(this, "尚未加入房间", Ios.Type.CAPTION, Ios.SUBTITLE)
         tvHint.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         infoRow.addView(tvHint)
         etNickname = EditText(this).apply {
             hint = "昵称"
             setHintTextColor(Ios.TERTIARY)
             setTextColor(Ios.LABEL)
-            textSize = 13f
+            textSize = Ios.Type.BODY
             background = AppUi.rounded(this@MainActivity, Ios.FILL, 10)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
             isSingleLine = true
             includeFontPadding = false
             setText(LocalStore.nickname(this@MainActivity))
@@ -1525,7 +1527,7 @@ class MainActivity : Activity() {
         chatScroll.addView(chatContainer, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         root.addView(chatScroll)
 
-        tvStatus = Ios.tv(this, "", 11f, Ios.SUBTITLE).apply {
+        tvStatus = Ios.tv(this, "", Ios.Type.CAPTION, Ios.SUBTITLE).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             setPadding(0, dp(4), 0, dp(4))
@@ -1537,24 +1539,27 @@ class MainActivity : Activity() {
             hint = "发消息给房间里的朋友…"
             setHintTextColor(Ios.TERTIARY)
             setTextColor(Ios.LABEL)
-            textSize = 15f
+            textSize = Ios.Type.BODY
             isSingleLine = true
             includeFontPadding = false
             background = GradientDrawable().apply {
                 setColor(Ios.CARD)
-                cornerRadius = dp(19).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setStroke(maxOf(1, Ios.dpf(this@MainActivity, 0.5f)), Ios.SEP)
             }
-            setPadding(dp(15), dp(11), dp(15), dp(11))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             imeOptions = EditorInfo.IME_ACTION_SEND
             inputType = InputType.TYPE_CLASS_TEXT
             setOnEditorActionListener { _, _, _ -> sendChat(); true }
         }
         inputRow.addView(etChat)
-        inputRow.addView(Ios.tv(this, "发送", 16f, Ios.BLUE, 1).apply {
-            setPadding(dp(14), dp(10), dp(8), dp(10))
+        inputRow.addView(Ios.tv(this, "发送", Ios.Type.BODY, Ios.BLUE, 1).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(8), dp(8), dp(8))
             isClickable = true
+            foreground = IosUi.ripple(this@MainActivity)
             setOnClickListener { sendChat() }
         })
         root.addView(inputRow)
@@ -2108,7 +2113,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.WHITE)
         }
         card.addView(qrImage)
-        val tvState = Ios.tv(this, "正在生成二维码…", 15f, Ios.SECONDARY).apply {
+        val tvState = Ios.tv(this, "正在生成二维码…", Ios.Type.SUB, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(22))
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -2178,14 +2183,14 @@ class MainActivity : Activity() {
         sheet.largeTitle("邀请好友", "把链接发给好友，对方打开即可加入房间 $room 并同步播放。")
 
         val codeCard = sheet.section()
-        codeCard.addView(Ios.tv(this, if (hasPin) "进房口令（房间码-进房码）" else "房间码", 13f, Ios.SECONDARY).apply {
+        codeCard.addView(Ios.tv(this, if (hasPin) "进房口令（房间码-进房码）" else "房间码", Ios.Type.CAPTION, Ios.SECONDARY).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(20), 0, dp(4))
+            setPadding(0, dp(16), 0, dp(8))
         })
-        codeCard.addView(Ios.tv(this, passcode, 30f, Ios.LABEL, 2).apply {
+        codeCard.addView(Ios.tv(this, passcode, Ios.Type.VALUE, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.08f
-            setPadding(0, 0, 0, dp(20))
+            setPadding(0, 0, 0, dp(16))
         })
 
         try {
@@ -2195,7 +2200,7 @@ class MainActivity : Activity() {
                 setImageBitmap(qr)
                 layoutParams = LinearLayout.LayoutParams(dp(200), dp(200)).apply {
                     gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = dp(22); bottomMargin = dp(22)
+                    topMargin = dp(24); bottomMargin = dp(24)
                 }
             })
         } catch (_: Exception) {
@@ -2204,13 +2209,11 @@ class MainActivity : Activity() {
         val linkCard = sheet.section()
         val etLink = Ios.field(this, "邀请链接").apply {
             setText(link)
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
             isFocusable = false
-            setPadding(dp(16), dp(15), dp(16), dp(15))
         }
         Ios.addRow(linkCard, etLink, 0)
 
-        sheet.gap(20)
+        sheet.gap(16)
         val actions = Ios.card(this)
         Ios.addRow(actions, Ios.cardTextButton(this, "复制链接") {
             copyToClipboard(link)
@@ -2242,7 +2245,7 @@ class MainActivity : Activity() {
         val card = sheet.section()
         val et = Ios.field(this, "邀请链接 / 房间码 / 进房口令")
         Ios.addRow(card, et, 0)
-        sheet.gap(20)
+        sheet.gap(16)
         val pasteCard = Ios.card(this)
         Ios.addRow(pasteCard, Ios.cardTextButton(this, "从剪贴板粘贴并加入") {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
