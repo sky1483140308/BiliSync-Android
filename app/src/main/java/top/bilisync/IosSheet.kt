@@ -18,7 +18,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
+import android.view.animation.Interpolator
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -38,8 +39,8 @@ object Ios {
     var BG = 0xFFF2F2F7.toInt()
     var CARD = 0xFFFFFFFF.toInt()
     var LABEL = 0xFF000000.toInt()
-    var SECONDARY = 0xFF8A8A8E.toInt()
-    var TERTIARY = 0xFFC5C5C7.toInt()
+    var SECONDARY = 0xFF6E6E73.toInt()   // 浅色次要文字（压深到白底 ≥4.6:1；暗色见 applyDark）
+    var TERTIARY = 0xFF8E8E93.toInt()    // 浅色占位/箭头（图形 3:1 达标）
     var SEP = 0xFFD9D9DE.toInt()
     var BLUE = 0xFF007AFF.toInt()
     var GREEN = 0xFF34C759.toInt()
@@ -58,11 +59,17 @@ object Ios {
     /** 浅色模式（iOS 原生浅色组） */
     fun applyLight() {
         BG = 0xFFF2F2F7.toInt(); CARD = 0xFFFFFFFF.toInt(); LABEL = 0xFF000000.toInt()
-        SECONDARY = 0xFF8A8A8E.toInt(); TERTIARY = 0xFFC5C5C7.toInt(); SEP = 0xFFD9D9DE.toInt()
+        SECONDARY = 0xFF6E6E73.toInt(); TERTIARY = 0xFF8E8E93.toInt(); SEP = 0xFFD9D9DE.toInt()
         BLUE = 0xFF007AFF.toInt(); GREEN = 0xFF34C759.toInt(); RED = 0xFFFF3B30.toInt()
         FILL = 0xFFE9E9EE.toInt(); SUBTITLE = 0xFF6D6D72.toInt()
     }
     fun dp(c: Context, v: Int): Int = (v * c.resources.displayMetrics.density + 0.5f).toInt()
+
+    /** 临界阻尼弹簧曲线（对应 SwiftUI spring(response:0.35, dampingFraction:1.0)，无回弹） */
+    val SPRING: Interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+
+    /** 浮层/抽屉弹簧（对应 dampingFraction 0.85，尾端轻微回弹） */
+    val SPRING_SOFT: Interpolator = PathInterpolator(0.34f, 1.08f, 0.64f, 1f)
     fun dpf(c: Context, v: Float): Int = (v * c.resources.displayMetrics.density + 0.5f).toInt()
     fun dpf(c: Context, v: Int): Int = (v * c.resources.displayMetrics.density + 0.5f).toInt()
 
@@ -623,9 +630,10 @@ class IosSheet private constructor(private val act: Activity) {
             val h = sheet.height.toFloat() + Ios.dp(act, 40)
             sheet.translationY = h
             scrim.alpha = 0f
-            sheet.animate().translationY(0f).setDuration(320)
-                .setInterpolator(DecelerateInterpolator(1.8f)).start()
-            scrim.animate().alpha(1f).setDuration(240).start()
+            sheet.animate().translationY(0f).setDuration(360)
+                .setInterpolator(Ios.SPRING_SOFT).start()
+            scrim.animate().alpha(1f).setDuration(260)
+                .setInterpolator(Ios.SPRING).start()
         }
         return this
     }
@@ -649,10 +657,10 @@ class IosSheet private constructor(private val act: Activity) {
         if (closing || !dialog.isShowing) return
         closing = true
         val h = sheet.height.toFloat() + Ios.dp(act, 40)
-        sheet.animate().translationY(h).setDuration(240)
-            .setInterpolator(DecelerateInterpolator(1.4f))
+        sheet.animate().translationY(h).setDuration(260)
+            .setInterpolator(Ios.SPRING)
             .withEndAction { try { dialog.dismiss() } catch (_: Exception) {} }.start()
-        scrim.animate().alpha(0f).setDuration(200).start()
+        scrim.animate().alpha(0f).setDuration(200).setInterpolator(Ios.SPRING).start()
     }
 
     fun dismissNow() {
@@ -744,7 +752,8 @@ object IosAlert {
         dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         dlg.show()
         card.scaleX = 1.08f; card.scaleY = 1.08f; card.alpha = 0f
-        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(180).start()
+        card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
+            .setInterpolator(Ios.SPRING_SOFT).start()
     }
 }
 
@@ -845,7 +854,7 @@ object IosActionSheet {
         dlg.show()
         wrap.translationY = Ios.dp(c, 60).toFloat()
         wrap.alpha = 0f
-        wrap.animate().translationY(0f).alpha(1f).setDuration(240).start()
+        wrap.animate().translationY(0f).alpha(1f).setDuration(300).setInterpolator(Ios.SPRING_SOFT).start()
     }
 }
 

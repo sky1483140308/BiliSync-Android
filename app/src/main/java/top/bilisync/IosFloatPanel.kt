@@ -200,9 +200,9 @@ class IosFloatPanel private constructor(private val act: Activity) {
             val h = panel.height.toFloat() + Ios.dp(act, 40)
             panel.translationY = h
             scrim.alpha = 0f
-            panel.animate().translationY(0f).setDuration(300)
-                .setInterpolator(android.view.animation.DecelerateInterpolator(1.8f)).start()
-            scrim.animate().alpha(1f).setDuration(240).start()
+            panel.animate().translationY(0f).setDuration(360)
+                .setInterpolator(Ios.SPRING_SOFT).start()
+            scrim.animate().alpha(1f).setDuration(260).setInterpolator(Ios.SPRING).start()
         }
     }
 

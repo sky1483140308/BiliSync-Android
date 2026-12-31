@@ -1,6 +1,5 @@
 package top.bilisync.clean
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -48,7 +47,8 @@ object IosUi {
     /** 浅色模式：恢复 iOS 原生浅色组 */
     fun applyLight() {
         BG = 0xFFF2F2F7.toInt(); CARD = 0xFFFFFFFF.toInt(); LABEL = 0xFF000000.toInt()
-        SECONDARY = 0xFF8E8E93.toInt(); TERTIARY = 0xFFC7C7CC.toInt(); SEPARATOR = 0xFFC6C6C8.toInt()
+        // 浅色次要文字压深到白底 ≥4.6:1（原 #8E8E93 仅 3.3:1，不达 AA）
+        SECONDARY = 0xFF6E6E73.toInt(); TERTIARY = 0xFF8E8E93.toInt(); SEPARATOR = 0xFFC6C6C8.toInt()
         BLUE = 0xFF007AFF.toInt(); GREEN = 0xFF34C759.toInt(); RED = 0xFFFF3B30.toInt()
         ORANGE = 0xFFFF9500.toInt(); PINK = 0xFF828282.toInt(); FILL = 0xFFEFEFF4.toInt()
         TINT_BG = 0xFFE5F1FF.toInt()
@@ -424,12 +424,6 @@ object IosUi {
 
     fun icon(c: Context, kind: String, color: Int = SECONDARY, sizeDp: Int = 20): Drawable =
         SfIcon(kind, color, px(c, sizeDp))
-
-    /** iOS 风格弹窗容器 */
-    fun alert(c: Context, title: String, message: String? = null): AlertDialog.Builder =
-        AlertDialog.Builder(c, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle(title)
-            .setMessage(message)
 }
 
 // 简化 MATCH_PARENT 引用

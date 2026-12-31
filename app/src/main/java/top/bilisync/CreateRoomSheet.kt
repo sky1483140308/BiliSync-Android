@@ -9,7 +9,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -243,8 +242,8 @@ class CreateRoomSheet private constructor(private val act: Activity) {
 
         active = true
         overlay.alpha = 0f
-        overlay.animate().alpha(1f).setDuration(220).start()
-        sheet.animate().translationY(0f).setDuration(340).setInterpolator(DecelerateInterpolator(1.8f)).start()
+        overlay.animate().alpha(1f).setDuration(260).setInterpolator(Ios.SPRING).start()
+        sheet.animate().translationY(0f).setDuration(360).setInterpolator(Ios.SPRING_SOFT).start()
     }
 
     private fun demoRow(ch: String, title: String, sub: String, onClick: () -> Unit): View {
