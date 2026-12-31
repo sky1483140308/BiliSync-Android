@@ -458,6 +458,13 @@ class PlayerActivity : Activity() {
     /** 成员对齐进度后请求房主启播的节流时间戳，以及房主收到请求后自动启播的节流时间戳 */
     private var lastReqOwnerPlayAt = 0L
     private var lastOwnerAutoPlayAt = 0L
+    // P0：无主占位回播节流（对齐 iOS F13 强化版）
+    private var lastPlaceholderReplyAt = 0L
+    // SyncHold 门控：换源 / seek / 重连后等播放器稳定再参与纠偏（SyncWe 式 warmup gate）；
+    // 追不上就停：连续缓冲 3 次触发 30s 自动同步暂停，避免反复 seek 打摆子
+    @Volatile private var syncHoldUntil = 0L
+    private var bufferingMarkCount = 0
+    private var lastBufferingMarkAt = 0L
     // 新用户预览暂停期间记录「房间最长进度」（毫秒）
     private var previewMaxPosMs = 0L
     // 字幕（B 站 CC/AI 字幕 + 夸克同目录外挂字幕本地叠加渲染；内嵌字幕交给 mpv 原生渲染）
@@ -2517,6 +2524,20 @@ class PlayerActivity : Activity() {
                         pausedForCache = value
                         cachePauseAt = if (value) System.currentTimeMillis() else 0L
                         fileLog("mpv paused-for-cache=$value pos=${posMs / 1000.0}")
+                        // 追不上就停：20s 内累计缓冲 3 次 → SyncHold 30s（暂停纠偏与倍速追赶，
+                        // 等网络恢复；恢复稳定后重新计数），对齐 iOS auto-sync paused
+                        if (value) {
+                            val n = System.currentTimeMillis()
+                            if (n - lastBufferingMarkAt > 20_000L) bufferingMarkCount = 0
+                            lastBufferingMarkAt = n
+                            bufferingMarkCount++
+                            if (bufferingMarkCount >= 3) {
+                                syncHoldUntil = n + 30_000L
+                                bufferingMarkCount = 0
+                                toast("网络跟不上房主，自动同步已暂停 30 秒")
+                                fileLog("sync hold: buffering storm, auto-sync paused 30s")
+                            }
+                        }
                     }
                 }
                 "eof-reached" -> eofReached = value
@@ -2888,6 +2909,12 @@ class PlayerActivity : Activity() {
                 }
             }
             if (fileChanged) {
+                // SyncHold：换 P / 换源后播放器重建、重新取链，等首帧稳定再参与纠偏（3s 窗口，
+                // 缓冲由 pausedForCache return 兜底），避免切换瞬间被旧进度/占位态拉扯
+                syncHoldUntil = System.currentTimeMillis() + 3000L
+                // 切源窗口：房主本机换 P / 换源也要登记（成员跟随路径已各自 markSourceSwitch），
+                // 否则 applyGlobalState 的 8s 旧集状态保护不生效
+                PlayBridge.markSourceSwitch()
                 // 房主：回广播 Set.file 让服务端用户表收敛到房主片源（换源不被旧片源否决）。
                 // 成员：绝不广播 Set.file/直链（无权改房间片源），只本地 adoptFile 收敛自己的 fileIdentity。
                 if (iAmPublisher) {
@@ -4486,12 +4513,20 @@ class PlayerActivity : Activity() {
     /** 本地状态：paused 用 mpv pause 标志（缓冲时不误判为暂停） */
     private fun localStateForSync(): SyncplayClient.LocalState? {
         if (!isSyncOn()) return null
+        // 小窗关闭/退出等主动停播窗口：不再上报任何播放态（修「pip closed 后整段 paused=true」污染房间暂停态）
+        if (suppressReport) return null
         // 等待房主选片期间没有片源，不上报播放状态（避免把房间进度拉到 0）
         if (waitingForSource) return null
         // 预览暂停等待用户点播放：不上报 playstate，避免把房间其他人暂停或进度拉回
         if (previewPaused) return null
         // 缓冲/加载中不上报旧位置：否则其他成员会把缓冲前冻结的进度当成房间进度进而被不断往回拉
         if (pausedForCache || loading) return null
+        // P0 上报卫生：Syncplay 服务端房间进度取所有成员 min(position)，报 0/近 0 会把全房拖到 0，
+        // 其他端再按 0 纠偏＝归零。本机还没有有效位置时，退回房主最近进度；连房主进度都没有就只发 ping。
+        if (posMs <= 500L) {
+            val fb = PlayBridge.expectedOwnerPosMs()
+            return if (fb > 500L) SyncplayClient.LocalState(fb / 1000.0, pauseFlag) else null
+        }
         return SyncplayClient.LocalState(posMs / 1000.0, pauseFlag)
     }
 
@@ -4557,6 +4592,38 @@ class PlayerActivity : Activity() {
         if (!paused) target += messageAge
         val targetMs = (target * 1000.0).toLong().coerceAtLeast(0L)
         val localSec = posMs / 1000.0
+        // P0：无主近零状态一律丢弃（对齐 iOS F13 强化版）。Syncplay 服务端在客户端 Hello/重连时
+        // 立刻下发 doSeek=true 的 join 状态（Watcher.setRoom → _askForStateUpdate(True,True)），
+        // 房间若刚初始化（paused@0、setBy=null），跟随它就会 seek(0) 归零。真实人为拖动/暂停
+        // 一定带 setBy（服务器广播时 setBy=发送者昵称）。丢弃同时 2s 节流回播本机真实播放态，
+        // 把房间基准顶回正确位置。
+        if (targetMs <= 500L && localSec > 2.0 && setBy == null) {
+            fileLog("sync apply drop placeholder-nosetby pos=${targetMs / 1000.0} paused=$paused doSeek=$doSeek local=$localSec")
+            val n = System.currentTimeMillis()
+            if (n - lastPlaceholderReplyAt >= 2000L) {
+                lastPlaceholderReplyAt = n
+                reportLocal(false)
+            }
+            globalPaused = paused
+            globalPosMs = targetMs
+            return
+        }
+        // 切 P / 换源窗口保护：切换后 8s 内，其他成员/服务端可能还停在旧集位置（如上一 P 播到 5 分钟），
+        // 跟随它们会把新 P 的进度条直接拽到那个位置（「切到下一 P 直接跳到上一 P 的 5 分钟处」）。
+        // 窗口内只认房主状态、自己的回显、带 setBy 的真实暂停、以及与自己接近（±3s）的状态；
+        // 房主显式拖动（doRemoteSeek）与下方暂停/复播命令不受影响。
+        if (System.currentTimeMillis() - PlayBridge.sourceSwitchAtMs < 8000L && !(doSeek && setBy != myName)) {
+            val ownerName = PlayBridge.roomOwner
+            val fromOwner = ownerName.isNotEmpty() && setBy == ownerName
+            val realPause = paused && setBy != null
+            val near = Math.abs(localSec - target) <= 3.0
+            if (ownerName.isNotEmpty() && !fromOwner && !near && !realPause && setBy != myName) {
+                fileLog("sync apply drop stale-old-P state in switch window setBy=$setBy target=${targetMs / 1000.0} local=$localSec")
+                globalPaused = paused
+                globalPosMs = targetMs
+                return
+            }
+        }
         val first = !firstGlobalApplied
         val pauseChanged = paused != globalPaused || paused != !pauseFlag
         val doRemoteSeek = doSeek && setBy != myName
@@ -4593,7 +4660,7 @@ class PlayerActivity : Activity() {
             danmakuView.setPosition(targetMs)
             seeked = true
             toast("${setBy ?: "房主"} 调整了播放进度")
-        } else {
+        } else if (System.currentTimeMillis() >= syncHoldUntil) {
             val behindThreshold = 1.75
             val fastforwardThreshold = 5.0
             // 不再因「本机比房间靠前」就往回 seek：房间进度可能来自某成员缓冲时冻结的旧位置，
@@ -4627,6 +4694,10 @@ class PlayerActivity : Activity() {
                     syncSpeedAdjusted = false
                 }
             }
+        } else {
+            // SyncHold 门控中（换源/seek/连续缓冲后）：不做纠偏与倍速追赶，等播放器稳定；
+            // 暂停/复播命令在下方照常处理（不受门控影响）
+            behindSince = 0L
         }
 
         if (paused) {
@@ -5378,6 +5449,9 @@ class PlayerActivity : Activity() {
         if (inPip && !finishing) {
             fileLog("pip closed -> auto stop playback")
             inPip = false
+            // P0：停报窗口。停播后不再上报 paused=true（之前停播过程仍每秒广播 paused=true，
+            // 其他端会以为房间暂停、抑制起播），退出房间的断连由 doExitPlayer 完成
+            suppressReport = true
             exitPlayer()
         }
     }
