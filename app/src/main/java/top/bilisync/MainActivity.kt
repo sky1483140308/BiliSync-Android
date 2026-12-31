@@ -450,6 +450,18 @@ class MainActivity : Activity() {
         roomsScroll.visibility = if (idx == TAB_ROOMS) View.VISIBLE else View.GONE
         sourcesScroll.visibility = if (idx == TAB_SOURCES) View.VISIBLE else View.GONE
         if (::meScroll.isInitialized) meScroll.visibility = if (idx == TAB_ME) View.VISIBLE else View.GONE
+        // 新页淡入 + 8dp 上移（Apple 流体：短弹簧、从当前值起播），此前是硬切
+        val shown: View? = when (idx) {
+            TAB_ROOMS -> roomsScroll
+            TAB_SOURCES -> sourcesScroll
+            else -> if (::meScroll.isInitialized) meScroll else null
+        }
+        shown?.let {
+            it.animate().cancel()
+            it.alpha = 0f
+            it.translationY = dp(8).toFloat()
+            it.animate().alpha(1f).translationY(0f).setDuration(240).setInterpolator(Ios.SPRING).start()
+        }
         if (::topNav.isInitialized) topNav.select(idx, notify = false)
         if (idx == TAB_SOURCES) refreshHistory()
         if (idx == TAB_ME) checkForUpdates(manual = false)

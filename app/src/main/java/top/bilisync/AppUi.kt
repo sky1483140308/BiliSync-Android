@@ -524,6 +524,7 @@ class BottomNav(c: Context) : LinearLayout(c) {
             gravity = Gravity.CENTER
             layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
             isClickable = true
+            foreground = AppUi.rippleBorderless()   // 点按即反馈（此前两块导航点击完全无波纹）
         }
         val pill = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(AppUi.dp(context, 40), AppUi.dp(context, 28))
@@ -550,9 +551,22 @@ class BottomNav(c: Context) : LinearLayout(c) {
     }
 
     fun select(index: Int, notify: Boolean = true) {
+        val old = current
         current = index
         applyState()
+        if (old != index) animateSelected(index)
         if (notify) onTabSelected?.invoke(index)
+    }
+
+    /** 选中胶囊轻弹入场（Apple 按压/选中反馈：0.86 → 1，轻回弹弹簧） */
+    private fun animateSelected(index: Int) {
+        val pill = tabs.getOrNull(index)?.pill ?: return
+        pill.animate().cancel()
+        pill.scaleX = 0.86f
+        pill.scaleY = 0.86f
+        pill.alpha = 0.45f
+        pill.animate().scaleX(1f).scaleY(1f).alpha(1f)
+            .setDuration(260).setInterpolator(Ios.SPRING_SOFT).start()
     }
 
     private fun applyState() {
@@ -582,6 +596,7 @@ class TopNav3(context: android.content.Context, private val labels: List<String>
             val tv = AppUi.tv(context, text, 13f, AppUi.TEXT3).apply {
                 gravity = Gravity.CENTER
                 isClickable = true
+                foreground = AppUi.rippleBorderless()   // 点按即反馈
                 setPadding(AppUi.dp(context, 18), 0, AppUi.dp(context, 18), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, AppUi.dp(context, 36))
@@ -594,8 +609,17 @@ class TopNav3(context: android.content.Context, private val labels: List<String>
     }
 
     fun select(index: Int, notify: Boolean = true) {
+        val old = current
         current = index
         applyState()
+        if (old != index) {
+            items.getOrNull(index)?.let { tv ->
+                tv.animate().cancel()
+                tv.scaleX = 0.90f; tv.scaleY = 0.90f; tv.alpha = 0.5f
+                tv.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(240).setInterpolator(Ios.SPRING_SOFT).start()
+            }
+        }
         if (notify) onTabSelected?.invoke(index)
     }
 
