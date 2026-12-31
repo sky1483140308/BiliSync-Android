@@ -66,6 +66,25 @@ object Ios {
     fun dpf(c: Context, v: Float): Int = (v * c.resources.displayMetrics.density + 0.5f).toInt()
     fun dpf(c: Context, v: Int): Int = (v * c.resources.displayMetrics.density + 0.5f).toInt()
 
+    // ===== 强制字阶（App 设计硬性规范：只许引用语义名，禁止散填裸 sp）=====
+    // 依据 Apple HIG Dynamic Type / Material 3 Type scale，裁到 4 级 + 关键值，间隔拉开
+    object Type {
+        const val TITLE = 20f      // 浮层大标题，Bold
+        const val BODY = 16f       // 行主标题、开关行
+        const val SUB = 14f        // 副标题、右侧值、按钮
+        const val CAPTION = 12f    // 分组标题、脚注、pill
+        const val VALUE = 26f      // 口令/关键值，Bold + letterSpacing
+    }
+    // ===== 8dp 网格（间距/行高/图标列统一，保证左基线齐平）=====
+    object Grid {
+        const val ROW_H = 52       // 行最小高（≥44pt 点击区）
+        const val PAD_X = 16       // 卡片左右内边距
+        const val ICON_W = 24      // 固定图标列宽（无图标行也留占位）
+        const val ICON_GAP = 12    // 图标与文字间距
+        const val SECTION_GAP = 16 // 分组间距
+        const val CARD_R = 20      // 卡片圆角
+    }
+
     private val regular: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val boldTf: Typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -119,20 +138,38 @@ object Ios {
         destructive: Boolean = false,
         trailing: View? = null,
         titleColor: Int? = null,
-        titleSize: Float = 14.5f,
-        subtitleSize: Float = 11.5f,
-        valueSize: Float = 14f,
+        titleSize: Float = Type.BODY,
+        subtitleSize: Float = Type.SUB,
+        valueSize: Float = Type.SUB,
+        leading: View? = null,
+        /** 同卡内只要有一行带图标，所有行都传 true 留出等量图标列占位，保证左基线齐平 */
+        iconSlot: Boolean = false,
         onClick: (() -> Unit)? = null
     ): LinearLayout {
+        val hasIcon = leading != null || iconSlot
         val row = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(c, 50)
-            setPadding(dp(c, 16), dp(c, 11), dp(c, if (chevron && trailing == null) 12 else 16), dp(c, 11))
+            minimumHeight = dp(c, Grid.ROW_H)
+            setPadding(dp(c, 12), dp(c, 10), dp(c, if (chevron && trailing == null) 12 else Grid.PAD_X), dp(c, 10))
             if (onClick != null) {
                 isClickable = true
                 IosUi.ripple(c)?.let { foreground = it }
                 setOnClickListener { onClick() }
+            }
+        }
+        // 固定图标列：有图标则放图标，否则留等宽空白占位，所有行文字左边缘严格对齐
+        if (hasIcon) {
+            val slot = FrameLayout(c).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(c, Grid.ICON_W), dp(c, Grid.ICON_W)).apply {
+                    rightMargin = dp(c, Grid.ICON_GAP)
+                }
+            }
+            row.addView(slot)
+            if (leading != null) {
+                slot.addView(leading.apply {
+                    layoutParams = FrameLayout.LayoutParams(dp(c, Grid.ICON_W), dp(c, Grid.ICON_W))
+                })
             }
         }
         val col = LinearLayout(c).apply {
@@ -157,6 +194,65 @@ object Ios {
         return row
     }
 
+    /**
+     * 开关行：标题与开关同一行，副标题独占下方整行（不被开关挤成窄列换行）。
+     * 左基线与其他 Ios.row 对齐（iconSlot 传 true 时留图标列占位）。
+     */
+    fun switchRow(
+        c: Context,
+        title: String,
+        subtitle: String? = null,
+        sw: IosSwitch,
+        iconSlot: Boolean = false,
+        onClick: (() -> Unit)? = null
+    ): LinearLayout {
+        val hasIcon = iconSlot
+        val outer = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = dp(c, Grid.ROW_H)
+            setPadding(dp(c, 12), dp(c, 10), dp(c, Grid.PAD_X), dp(c, 10))
+            if (onClick != null) {
+                isClickable = true
+                IosUi.ripple(c)?.let { foreground = it }
+                setOnClickListener { onClick() }
+            }
+        }
+        val top = LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        if (hasIcon) top.addView(View(c).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(c, Grid.ICON_W), dp(c, Grid.ICON_W)).apply {
+                rightMargin = dp(c, Grid.ICON_GAP)
+            }
+        })
+        top.addView(tv(c, title, Type.BODY, LABEL), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        top.addView(sw)
+        outer.addView(top)
+        if (subtitle != null) {
+            val subRow = LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(c, 3) }
+            }
+            if (hasIcon) subRow.addView(View(c).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(c, Grid.ICON_W), dp(c, Grid.ICON_W)).apply {
+                    rightMargin = dp(c, Grid.ICON_GAP)
+                }
+            })
+            subRow.addView(tv(c, subtitle, Type.SUB, SUBTITLE).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            outer.addView(subRow)
+        }
+        return outer
+    }
+
     /** 往卡片里追加一行（自动在非首行前插入发丝分隔线） */
     fun addRow(card: LinearLayout, row: View, insetDp: Int = 16): View {
         if (card.childCount > 0) card.addView(hairline(card.context, insetDp))
@@ -171,7 +267,7 @@ object Ios {
             setHintTextColor(Ios.TERTIARY)
             setTextColor(LABEL)
             setText(value)
-            textSize = 17f
+            textSize = Type.BODY
             includeFontPadding = false
             isSingleLine = singleLine
             background = null
@@ -189,7 +285,7 @@ object Ios {
         TextView(c).apply {
             this.text = text
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Type.BODY)
             setTextColor(Color.WHITE)
             typeface = medium
             includeFontPadding = false
@@ -213,7 +309,7 @@ object Ios {
         TextView(c).apply {
             this.text = text
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Type.BODY)
             setTextColor(color)
             includeFontPadding = false
             minimumHeight = dp(c, 50)
@@ -236,6 +332,8 @@ class IosSwitch(c: Context) : View(c) {
     var checked = false
         private set
     var onChanged: ((Boolean) -> Unit)? = null
+    /** 可选：开启态轨道颜色（右侧悬浮框用绿色），默认走主题 AppUi.ACCENT */
+    var onColor: Int? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
@@ -283,7 +381,7 @@ class IosSwitch(c: Context) : View(c) {
         val top = (height - h) / 2f
         rect.set(0f, top, w, top + h)
         val off = if (AppUi.isDark) Color.rgb(42, 42, 47) else Color.rgb(229, 229, 234)
-        val on = AppUi.ACCENT
+        val on = onColor ?: AppUi.ACCENT
         trackPaint.color = Color.rgb(
             (Color.red(off) + (Color.red(on) - Color.red(off)) * anim).toInt(),
             (Color.green(off) + (Color.green(on) - Color.green(off)) * anim).toInt(),
@@ -360,9 +458,9 @@ class IosSheet private constructor(private val act: Activity) {
         val close = TextView(c).apply {
             text = "✕"
             gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Ios.Type.CAPTION)
             setTextColor(0xFF6D6D72.toInt())
-            typeface = Ios.tv(c, "", 12f, weight = 1).typeface
+            typeface = Ios.tv(c, "", Ios.Type.CAPTION, weight = 1).typeface
             includeFontPadding = false
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -375,7 +473,7 @@ class IosSheet private constructor(private val act: Activity) {
             setOnClickListener { dismiss() }
         }
         nav.addView(close)
-        navTitle = Ios.tv(c, "", 17f, Ios.LABEL, 2).apply {
+        navTitle = Ios.tv(c, "", Ios.Type.BODY, Ios.LABEL, 2).apply {
             gravity = Gravity.CENTER
             alpha = 0f
             layoutParams = FrameLayout.LayoutParams(
@@ -424,18 +522,18 @@ class IosSheet private constructor(private val act: Activity) {
         return this
     }
 
-    /** 大标题（34pt Bold），可带一行副标题说明 */
+    /** 大标题（Type.TITLE Bold），可带一行副标题说明 */
     fun largeTitle(title: String, subtitle: String? = null): IosSheet {
         val c = act
         navTitle.text = title
-        body.addView(Ios.tv(c, title, 18f, Ios.LABEL, 2).apply {
-            setPadding(Ios.dp(c, 18), Ios.dp(c, 4), Ios.dp(c, 18), 0)
+        body.addView(Ios.tv(c, title, Ios.Type.TITLE, Ios.LABEL, 2).apply {
+            setPadding(Ios.dp(c, 20), Ios.dp(c, 6), Ios.dp(c, 20), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
         })
         if (subtitle != null) {
-            body.addView(Ios.tv(c, subtitle, 15f, Ios.SUBTITLE).apply {
+            body.addView(Ios.tv(c, subtitle, Ios.Type.SUB, Ios.SUBTITLE).apply {
                 setPadding(Ios.dp(c, 20), Ios.dp(c, 8), Ios.dp(c, 20), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -449,15 +547,15 @@ class IosSheet private constructor(private val act: Activity) {
     fun section(title: String? = null): LinearLayout {
         val c = act
         if (title != null) {
-            body.addView(Ios.tv(c, title, 12f, Ios.SUBTITLE).apply {
-                setPadding(Ios.dp(c, 18), Ios.dp(c, 18), Ios.dp(c, 18), Ios.dp(c, 7))
+            body.addView(Ios.tv(c, title, Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+                setPadding(Ios.dp(c, 20), Ios.dp(c, Ios.Grid.SECTION_GAP), Ios.dp(c, 20), Ios.dp(c, 7))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             })
         } else {
             body.addView(View(c).apply {
-                layoutParams = LinearLayout.LayoutParams(1, Ios.dp(c, 20))
+                layoutParams = LinearLayout.LayoutParams(1, Ios.dp(c, Ios.Grid.SECTION_GAP))
             })
         }
         val card = Ios.card(c)
@@ -476,8 +574,8 @@ class IosSheet private constructor(private val act: Activity) {
     }
 
     fun footer(text: String): IosSheet {
-        body.addView(Ios.tv(act, text, 11f, Ios.SUBTITLE).apply {
-            setPadding(Ios.dp(act, 18), Ios.dp(act, 8), Ios.dp(act, 18), 0)
+        body.addView(Ios.tv(act, text, Ios.Type.CAPTION, Ios.SUBTITLE).apply {
+            setPadding(Ios.dp(act, 20), Ios.dp(act, 8), Ios.dp(act, 20), 0)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
@@ -530,6 +628,19 @@ class IosSheet private constructor(private val act: Activity) {
             scrim.animate().alpha(1f).setDuration(240).start()
         }
         return this
+    }
+
+    /** 内容异步变化后按「量内容定高，最多 maxHeightRatio 屏高」重新调整浮层高度（不改变宽度） */
+    fun resizeToContent() {
+        if (closing || !dialog.isShowing) return
+        val wm = act.resources.displayMetrics
+        val maxH = (wm.heightPixels * maxHeightRatio).toInt()
+        val lp = sheet.layoutParams as FrameLayout.LayoutParams
+        if (lp.width <= 0) return
+        val wSpec = View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY)
+        body.measure(wSpec, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        lp.height = (Ios.dp(act, 72) + body.measuredHeight).coerceAtMost(maxH)
+        sheet.layoutParams = lp
     }
 
     fun isShowing(): Boolean = dialog.isShowing
