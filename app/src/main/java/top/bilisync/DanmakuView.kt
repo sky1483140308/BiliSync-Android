@@ -46,6 +46,16 @@ class DanmakuView(c: Context) : View(c) {
     private var topLanes = 1
     private var bottomLanes = 1
     private var coverage = 1f
+    /** 不透明度 0.3~1.0（沿用原填充 100% / 描边 70% 的相对关系） */
+    private var opacity = 1f
+    /** 滚动时长（毫秒）：越大越慢、同屏越多（原常量 8000） */
+    private var scrollMs = 8000L
+    /** 描边宽度系数（字高比例，0 = 不描边；原常量 0.10） */
+    private var strokeFactor = 0.10f
+    /** 按类型隐藏：滚动 / 顶部(5) / 底部(4) */
+    private var hideScroll = false
+    private var hideTop = false
+    private var hideBottom = false
 
     /** 顶部安全区（px）：弹幕从这里往下开始画，不再顶着屏幕顶端/刘海 */
     private var topInset = 0f
@@ -114,6 +124,39 @@ class DanmakuView(c: Context) : View(c) {
         invalidate()
     }
 
+    /** 弹幕不透明度（0.3 ~ 1.0） */
+    fun setOpacity(v: Float) {
+        val o = v.coerceIn(0.3f, 1f)
+        if (Math.abs(o - opacity) < 0.005f) return
+        opacity = o
+        invalidate()
+    }
+
+    /** 滚动时长（毫秒，3~15s）：越大越慢、同屏越多 */
+    fun setScrollMs(ms: Long) {
+        val v = ms.coerceIn(3000L, 15000L)
+        if (v == scrollMs) return
+        scrollMs = v
+        laidOutW = -1
+        invalidate()
+    }
+
+    /** 描边宽度系数（字高比例，0 = 不描边） */
+    fun setStrokeFactor(f: Float) {
+        val v = f.coerceIn(0f, 0.30f)
+        if (Math.abs(v - strokeFactor) < 0.002f) return
+        strokeFactor = v
+        laidOutW = -1
+        invalidate()
+    }
+
+    /** 按类型隐藏弹幕（改隐藏类型会重新排轨道：被隐藏的不占车道） */
+    fun setHideTypes(scroll: Boolean, top: Boolean, bottom: Boolean) {
+        if (scroll == hideScroll && top == hideTop && bottom == hideBottom) return
+        hideScroll = scroll; hideTop = top; hideBottom = bottom
+        reprocess()
+    }
+
     /** 弹幕实际可用的高度：取「覆盖范围」与「去掉底部字幕区」两者的较小值，再扣掉顶部安全区 */
     private fun usableArea(h: Float): Float {
         val byCoverage = h * coverage
@@ -138,6 +181,9 @@ class DanmakuView(c: Context) : View(c) {
         rows.clear()
         for (it in processed) {
             if (it.text.isEmpty()) continue
+            if (it.mode == 5 && hideTop) continue
+            if (it.mode == 4 && hideBottom) continue
+            if (it.mode != 4 && it.mode != 5 && hideScroll) continue
             val t = (it.timeMs + timeOffsetMs).coerceAtLeast(0L)
             rows.add(Row(t, it.mode, it.color, it.text))
         }
@@ -176,7 +222,7 @@ class DanmakuView(c: Context) : View(c) {
 
         fillPaint.textSize = textSizePx
         strokePaint.textSize = textSizePx
-        strokePaint.strokeWidth = textSizePx * 0.10f
+        strokePaint.strokeWidth = textSizePx * strokeFactor
         rowHeight = textSizePx * 1.32f
 
         val area = usableArea(h.toFloat())
@@ -227,7 +273,7 @@ class DanmakuView(c: Context) : View(c) {
                     } else {
                         r.lane = i
                         val rw = r.width
-                        val enterMs = (SCROLL_MS * rw / (w + rw)).toLong()
+                        val enterMs = (scrollMs * rw / (w + rw)).toLong()
                         scrollFree[i] = t + enterMs + GAP_MS
                     }
                 }
@@ -252,7 +298,7 @@ class DanmakuView(c: Context) : View(c) {
         val area = usableArea(h)
         val scrollTop = topInset + rowHeight * topLanes
         val bottomTop = topInset + area
-        val lo = lowerBound(pos - SCROLL_MS)
+        val lo = lowerBound(pos - scrollMs)
         val hi = upperBound(pos)
         var drawn = 0
         for (i in lo until hi) {
@@ -275,9 +321,9 @@ class DanmakuView(c: Context) : View(c) {
                     drawn++
                 }
                 else -> {
-                    if (age > SCROLL_MS) continue
+                    if (age > scrollMs) continue
                     // 逆向滚动（6）统一按普通滚动处理，避免同一轨道两个方向相撞叠字
-                    val frac = age.toFloat() / SCROLL_MS
+                    val frac = age.toFloat() / scrollMs
                     val x = w - frac * (w + r.width)
                     drawItem(canvas, r, x, scrollTop + rowHeight * r.lane)
                     drawn++
@@ -288,8 +334,13 @@ class DanmakuView(c: Context) : View(c) {
 
     private fun drawItem(canvas: Canvas, r: Row, x: Float, top: Float) {
         val baseline = top + textSizePx * 0.94f
+        val a = (255f * opacity).toInt().coerceIn(0, 255)
         fillPaint.color = r.color
-        canvas.drawText(r.text, x, baseline, strokePaint)
+        fillPaint.alpha = a
+        if (strokeFactor > 0.001f) {
+            strokePaint.alpha = (a * 0.7f).toInt().coerceIn(0, 255)
+            canvas.drawText(r.text, x, baseline, strokePaint)
+        }
         canvas.drawText(r.text, x, baseline, fillPaint)
     }
 
@@ -314,7 +365,6 @@ class DanmakuView(c: Context) : View(c) {
     }
 
     companion object {
-        private const val SCROLL_MS = 8000L
         private const val FIXED_MS = 4000L
         private const val GAP_MS = 120L
         private const val MAX_ITEMS = 48

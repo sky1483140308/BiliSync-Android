@@ -59,7 +59,9 @@ object DanmakuMatch {
         val state: LocalStore.DanmakuMatchState,
         val sourceName: String,
         /** 片名相似度，用于二级择优（相似度优先，接近时比条数） */
-        val sim: Double = 0.0
+        val sim: Double = 0.0,
+        /** 来自用户上次手动选定的缓存（不再做「集数不匹配」提醒，尊重用户选择） */
+        val fromCache: Boolean = false
     )
 
     private val gson = Gson()
@@ -913,7 +915,7 @@ object DanmakuMatch {
                 comments(c, src, hit, EpisodeHit(cached.episodeId, cached.episodeTitle)),
                 cached.offsetSec
             )
-            if (items.isNotEmpty()) return AutoResult(items, cached, "${src.name} · ${cached.episodeTitle}")
+            if (items.isNotEmpty()) return AutoResult(items, cached, "${src.name} · ${cached.episodeTitle}", fromCache = true)
         }
 
         // 2) 第一级：B站 + 自建源，择优
@@ -1023,6 +1025,15 @@ object DanmakuMatch {
         Regex("[._\\-\\s](\\d{2,3})[._\\-\\s]*(?:\\.[A-Za-z0-9]{2,4}|$)").find(s)?.let {
             return it.groupValues[1].toIntOrNull()
         }
+        return null
+    }
+
+    /** 自动匹配到的弹幕集数与当前视频可能不是同一集时的提示文案（保守：只在双方都能可靠解析出集号
+     *  且明确不相等时才提示；「第1话 / 01 / 第一集」这类写法差异不会误报） */
+    fun episodeMismatch(pageIndex: Int, pagePart: String, title: String, episodeTitle: String): String? {
+        val want = extractEpisodeNo(pagePart) ?: extractEpisodeNo(title) ?: pageIndex
+        val got = extractEpisodeNo(episodeTitle) ?: return null
+        if (got != want) return "匹配到的弹幕是「${episodeTitle}」，可能不是当前这一集，可在弹幕面板手动选集"
         return null
     }
 

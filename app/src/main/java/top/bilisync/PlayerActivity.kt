@@ -386,6 +386,13 @@ class PlayerActivity : Activity() {
     private var danmakuCoverage = 1.0f
     private var danmakuBottomReserve = true
     private var danmakuFontScale = 1.0f
+    // 弹幕外观（SyncWe 式）：不透明度 / 滚动时长 ms / 描边系数 / 按类型隐藏
+    private var danmakuOpacity = 1.0f
+    private var danmakuScrollMs = 8000L
+    private var danmakuStroke = 0.10f
+    private var danmakuHideScroll = false
+    private var danmakuHideTop = false
+    private var danmakuHideBottom = false
     private var subtitleFontSize = 16f  // 字幕字号（sp），本地叠加与 mpv 内嵌字幕共用
     private var danmakuTotal = -1
     private var uiPrefs: android.content.SharedPreferences? = null
@@ -394,6 +401,8 @@ class PlayerActivity : Activity() {
     /** 夸克匹配弹幕当前状态（用于弹幕入口浮层显示匹配信息 / 时间偏移） */
     private var danmakuMatchState: LocalStore.DanmakuMatchState? = null
     private var danmakuMatchLabel: String = ""
+    /** 自动匹配集数可能对不上当前集时的提示（空 = 无提示） */
+    private var danmakuMatchWarn: String = ""
     /** 全屏弹幕右侧悬浮框（单实例，页内替换，绝不叠加） */
     private var dmPanel: IosFloatPanel? = null
 
@@ -472,6 +481,9 @@ class PlayerActivity : Activity() {
     /** 成员对齐进度后请求房主启播的节流时间戳，以及房主收到请求后自动启播的节流时间戳 */
     private var lastReqOwnerPlayAt = 0L
     private var lastOwnerAutoPlayAt = 0L
+    // 自动连播下一集：房主自然播完 4s 后切下一 P/下一集/夸克下一 P；任何本地操作取消
+    private var autoNextRunnable: Runnable? = null
+    private var autoNextToken = 0
     // mpv 内核硬重建：每部片源最多一次（recover 重试耗尽时触发）
     private var mpvCoreRebuiltOnce = false
     // 最近一次「正常播完到片尾」的时刻：EOF 后 mpv 内核大概率僵死，切换片源前直接重建
@@ -677,6 +689,12 @@ class PlayerActivity : Activity() {
         danmakuCoverage = uiPrefs?.getFloat("danmaku_coverage", 1.0f) ?: 1.0f
         danmakuBottomReserve = uiPrefs?.getBoolean("danmaku_bottom_reserve", true) ?: true
         danmakuFontScale = uiPrefs?.getFloat("danmaku_font_scale", 1.0f) ?: 1.0f
+        danmakuOpacity = uiPrefs?.getFloat("danmaku_opacity", 1.0f) ?: 1.0f
+        danmakuScrollMs = uiPrefs?.getLong("danmaku_scroll_ms", 8000L) ?: 8000L
+        danmakuStroke = uiPrefs?.getFloat("danmaku_stroke", 0.10f) ?: 0.10f
+        danmakuHideScroll = uiPrefs?.getBoolean("danmaku_hide_scroll", false) ?: false
+        danmakuHideTop = uiPrefs?.getBoolean("danmaku_hide_top", false) ?: false
+        danmakuHideBottom = uiPrefs?.getBoolean("danmaku_hide_bottom", false) ?: false
         subtitleLan = uiPrefs?.getString("subtitle_lan", "") ?: ""
         subtitleFontSize = uiPrefs?.getFloat("subtitle_font_size", 16f) ?: 16f
 
@@ -684,6 +702,10 @@ class PlayerActivity : Activity() {
         danmakuView.setCoverage(danmakuCoverage)
         danmakuView.setBottomReserve(if (danmakuBottomReserve) BOTTOM_RESERVE_FRAC else 0f)
         danmakuView.setFontScale(danmakuFontScale)
+        danmakuView.setOpacity(danmakuOpacity)
+        danmakuView.setScrollMs(danmakuScrollMs)
+        danmakuView.setStrokeFactor(danmakuStroke)
+        danmakuView.setHideTypes(danmakuHideScroll, danmakuHideTop, danmakuHideBottom)
         MpvView.subtitleScale = (subtitleFontSize / 16f).toDouble()
         initMpv()
         applyOrientationLayout()
@@ -980,6 +1002,7 @@ class PlayerActivity : Activity() {
                     }
                     val dur = effectiveDurationMs()
                     val pos = ((sb?.progress ?: 0) / 1000.0 * dur).toLong()
+                    cancelAutoNext()
                     if (previewPaused) previewUserSeeked = true
                     mpvSeek(pos)
                     danmakuView.setPosition(pos)
@@ -2698,6 +2721,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun setPaused(p: Boolean) {
+        if (p) cancelAutoNext()
         pauseFlag = p
         MPVLib.setPropertyBoolean("pause", p)
     }
@@ -2745,6 +2769,55 @@ class PlayerActivity : Activity() {
         showControls(autoHide = !pauseFlag)
     }
 
+    // ==================== 自动连播下一集（只房主/独立播放；成员跟随房主 Set.file） ====================
+
+    private fun cancelAutoNext() {
+        autoNextToken++
+        autoNextRunnable?.let { handler.removeCallbacks(it) }
+        autoNextRunnable = null
+    }
+
+    private fun isOwnerOrSolo(): Boolean =
+        room.isEmpty() || (myName.isNotEmpty() && PlayBridge.roomOwner == myName)
+
+    /** 当前片源是否有下一集（B 站分 P / 合集 / 夸克整季分 P） */
+    private fun nextEpisodePlan(r: BiliParser.Result): Pair<String, () -> Unit>? {
+        if (r.isQuark) {
+            val series = LocalStore.quarkSeries(this@PlayerActivity, r.sourceFid) ?: return null
+            if (pageIndex < 1 || pageIndex >= series.parts.size) return null
+            val next = pageIndex + 1
+            return "第 $next P：${series.parts[next - 1].name}" to { switchPage(next) }
+        }
+        if (r.seasonEpisodes.isNotEmpty() && r.seasonIndex in 1 until r.seasonEpisodes.size) {
+            val ep = r.seasonEpisodes[r.seasonIndex]
+            return "第 ${ep.index} 集：${ep.title}" to { switchSeasonEpisode(r.seasonIndex + 1) }
+        }
+        if (r.pages.size > 1 && pageIndex in 1 until r.pages.size) {
+            val next = pageIndex + 1
+            return "P$next：${r.pages[next - 1].part}" to { switchPage(next) }
+        }
+        return null
+    }
+
+    /** 正常播完后：房主 4 秒后自动切下一集；倒计时期间暂停/拖动/切集/退出都会取消 */
+    private fun scheduleAutoNext() {
+        if (autoNextRunnable != null) return
+        if (!isOwnerOrSolo()) return
+        if (pauseFlag || globalPaused) return
+        val r = res ?: return
+        val plan = nextEpisodePlan(r) ?: return
+        val token = ++autoNextToken
+        toast("4 秒后自动播放：${plan.first}（暂停/拖动可取消）")
+        val run = Runnable {
+            autoNextRunnable = null
+            if (token != autoNextToken || finishing || pauseFlag || globalPaused) return@Runnable
+            fileLog("auto-next -> ${plan.first}")
+            plan.second()
+        }
+        autoNextRunnable = run
+        handler.postDelayed(run, 4000L)
+    }
+
     private fun onFileEnded() {
         updatePlayIcon()
         if (finishing) return
@@ -2754,6 +2827,7 @@ class PlayerActivity : Activity() {
             // 正常播完
             lastFileEndedAt = System.currentTimeMillis()
             showControls(autoHide = false)
+            scheduleAutoNext()
             return
         }
         // 拖到片尾（seek 到时长附近）时 mpv 的 END_FILE 可能先于 eof-reached 属性到达：
@@ -2766,6 +2840,7 @@ class PlayerActivity : Activity() {
             lastFileEndedAt = System.currentTimeMillis()
             fileLog("end-of-file by pos=${posMs / 1000.0}（eof-reached 属性未置位），按正常播完处理")
             showControls(autoHide = false)
+            scheduleAutoNext()
             return
         }
         val gen = loadGen
@@ -2847,6 +2922,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun applyResult(r: BiliParser.Result, autoPlay: Boolean, startPosMs: Long, previewPause: Boolean = false) {
+        cancelAutoNext()
         fileLog("applyResult title=${r.title} q=${r.quality} dash=${r.isDash} v=${r.videoUrl?.take(80)} a=${r.audioUrl?.take(80)} play=${r.playUrl.take(80)} start=$startPosMs autoPlay=$autoPlay probe=${BiliParser.lastProbeInfo.take(260)}")
         hideWaitHint()
         // 记录「加载前的 EOF 状态」（下方重置块会把 eofReached 清掉）：上一部片源播到片尾时，
@@ -2914,6 +2990,7 @@ class PlayerActivity : Activity() {
         danmakuTotal = -1
         danmakuMatchState = null
         danmakuMatchLabel = ""
+        danmakuMatchWarn = ""
         if (r.isQuark) loadMatchedDanmaku(r) else loadDanmaku(r)
         showControls(autoHide = autoPlay)
         // 同步：片源变化（切 P / 换视频）→ Set.file；用户操作驱动的加载才上报
@@ -3075,6 +3152,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun seekBy(deltaMs: Long) {
+        cancelAutoNext()
         if (isMemberReadOnly()) {
             toast("进度跟随房主，成员不能拖动")
             return
@@ -3751,6 +3829,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun switchPage(target: Int) {
+        cancelAutoNext()
         val r = res ?: return
         if (r.isQuark) {
             fileLog("switchPage(quark) target=$target cur=$pageIndex pages=${r.pages.size} loading=$loading " +
@@ -3875,6 +3954,7 @@ class PlayerActivity : Activity() {
 
     /** 切换视频合集（ugc_season）某一集：每集是独立 BV 号，须完整 parse，随换源链路同步房间 */
     private fun switchSeasonEpisode(target: Int) {
+        cancelAutoNext()
         val r = res ?: return
         val ep = r.seasonEpisodes.getOrNull(target - 1) ?: return
         if (loading) return
@@ -4117,6 +4197,11 @@ class PlayerActivity : Activity() {
             body.addView(Ios.tv(this@PlayerActivity, status, Ios.Type.SUB, IosFloatPanel.SUB).apply {
                 setPadding(dp(Ios.Grid.PAD_X), dp(8), dp(Ios.Grid.PAD_X), dp(8))
             })
+            if (danmakuMatchWarn.isNotEmpty()) {
+                body.addView(Ios.tv(this@PlayerActivity, danmakuMatchWarn, Ios.Type.CAPTION, 0xFFFF9800.toInt()).apply {
+                    setPadding(dp(Ios.Grid.PAD_X), 0, dp(Ios.Grid.PAD_X), dp(8))
+                })
+            }
         }
     }
 
@@ -4134,6 +4219,16 @@ class PlayerActivity : Activity() {
         fun scaleToSp(s: Float) = Math.round(s * 14f).coerceIn(10, 30)
         val tvSp = Ios.tv(this, "", Ios.Type.SUB, IosFloatPanel.SUB)
         val sbFont = p.cleanSeekBar().apply { max = 20 }
+        // 弹幕外观：不透明度滑杆 / 滚动速度 / 描边 / 按类型隐藏
+        val tvOp = Ios.tv(this, "", Ios.Type.SUB, IosFloatPanel.SUB)
+        val sbOp = p.cleanSeekBar().apply { max = 70 }
+        val speedOpts = longArrayOf(11000L, 8000L, 5500L)
+        val speedSeg = p.segmented(listOf("慢", "标准", "快"), 160)
+        val strokeOpts = floatArrayOf(0f, 0.05f, 0.10f, 0.18f)
+        val strokeSeg = p.segmented(listOf("无", "细", "标准", "粗"), 200)
+        val hideScrollSw = p.cleanSwitch(danmakuHideScroll)
+        val hideTopSw = p.cleanSwitch(danmakuHideTop)
+        val hideBottomSw = p.cleanSwitch(danmakuHideBottom)
         val offsetSec = danmakuMatchState?.offsetSec ?: 0
         val hasMatch = danmakuMatchState != null
         val tvOff = Ios.tv(this, "${if (offsetSec > 0) "+" else ""}${offsetSec}s", Ios.Type.SUB, IosFloatPanel.SUB)
@@ -4163,6 +4258,12 @@ class PlayerActivity : Activity() {
             addRow(card, row("避让底部字幕", subtitle = "弹幕不会压住底部字幕", trailing = reserveSw))
             addRow(card, row("字号", trailing = fontSeg))
             addRow(card, sliderRow("精细调节", tvSp, sbFont))
+            addRow(card, sliderRow("不透明度", tvOp, sbOp))
+            addRow(card, row("滚动速度", trailing = speedSeg))
+            addRow(card, row("描边", trailing = strokeSeg))
+            addRow(card, row("隐藏滚动弹幕", trailing = hideScrollSw))
+            addRow(card, row("隐藏顶部弹幕", trailing = hideTopSw))
+            addRow(card, row("隐藏底部弹幕", trailing = hideBottomSw))
             if (hasMatch) addRow(card, sliderRow("弹幕时间偏移", tvOff, sbOff))
             addRow(card, row("显示弹幕", trailing = showSw))
             body.addView(card)
@@ -4179,10 +4280,36 @@ class PlayerActivity : Activity() {
             tvSp.text = "${10 + sbFont.progress}sp"
             reserveSw.setChecked(danmakuBottomReserve)
             showSw.setChecked(danmakuOn)
+            val opP = (Math.round((danmakuOpacity - 0.3f) / 0.01f)).coerceIn(0, 70)
+            sbOp.progress = opP
+            tvOp.text = "${opP + 30}%"
+            val spIdx = speedOpts.indexOfFirst { Math.abs(it - danmakuScrollMs) < 300L }
+            if (spIdx >= 0) speedSeg.select(spIdx, fire = false)
+            val stIdx = strokeOpts.indexOfFirst { Math.abs(it - danmakuStroke) < 0.01f }
+            if (stIdx >= 0) strokeSeg.select(stIdx, fire = false)
+            hideScrollSw.setChecked(danmakuHideScroll)
+            hideTopSw.setChecked(danmakuHideTop)
+            hideBottomSw.setChecked(danmakuHideBottom)
             refreshing = false
         }
         covSeg.onSelect = { idx -> if (!refreshing) { setDanmakuCoverage(covOpts[idx]); refresh() } }
         fontSeg.onSelect = { idx -> if (!refreshing) { setDanmakuFontScale(fontOpts[idx]); refresh() } }
+        speedSeg.onSelect = { idx -> if (!refreshing) { setDanmakuScrollMs(speedOpts[idx]); refresh() } }
+        strokeSeg.onSelect = { idx -> if (!refreshing) { setDanmakuStroke(strokeOpts[idx]); refresh() } }
+        hideScrollSw.onChanged = { on -> if (!refreshing && on != danmakuHideScroll) { setDanmakuHideTypes(on, danmakuHideTop, danmakuHideBottom); refresh() } }
+        hideTopSw.onChanged = { on -> if (!refreshing && on != danmakuHideTop) { setDanmakuHideTypes(danmakuHideScroll, on, danmakuHideBottom); refresh() } }
+        hideBottomSw.onChanged = { on -> if (!refreshing && on != danmakuHideBottom) { setDanmakuHideTypes(danmakuHideScroll, danmakuHideTop, on); refresh() } }
+        sbOp.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                tvOp.text = "${progress + 30}%"
+                if (!fromUser || refreshing) return
+                setDanmakuOpacity(0.3f + progress * 0.01f)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {
+                if (!danmakuOn) { danmakuOn = true; danmakuView.visibility = View.VISIBLE; showSw.setChecked(true) }
+            }
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
         reserveSw.onChanged = { on -> if (!refreshing && on != danmakuBottomReserve) { toggleDanmakuBottomReserve(); refresh() } }
         showSw.onChanged = { on -> if (!refreshing && on != danmakuOn) { toggleDanmaku(); refresh() } }
         sbFont.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4556,6 +4683,32 @@ class PlayerActivity : Activity() {
         res?.let { updateInfoUi(it) }
         toast("弹幕字体：${fontLabel(scale)}")
         showControls(autoHide = !pauseFlag)
+    }
+
+    private fun setDanmakuOpacity(v: Float) {
+        danmakuOpacity = v.coerceIn(0.3f, 1f)
+        danmakuView.setOpacity(danmakuOpacity)
+        uiPrefs?.edit()?.putFloat("danmaku_opacity", danmakuOpacity)?.apply()
+        if (!danmakuOn) { danmakuOn = true; danmakuView.visibility = View.VISIBLE }
+    }
+
+    private fun setDanmakuScrollMs(ms: Long) {
+        danmakuScrollMs = ms.coerceIn(3000L, 15000L)
+        danmakuView.setScrollMs(danmakuScrollMs)
+        uiPrefs?.edit()?.putLong("danmaku_scroll_ms", danmakuScrollMs)?.apply()
+    }
+
+    private fun setDanmakuStroke(f: Float) {
+        danmakuStroke = f
+        danmakuView.setStrokeFactor(f)
+        uiPrefs?.edit()?.putFloat("danmaku_stroke", f)?.apply()
+    }
+
+    private fun setDanmakuHideTypes(scroll: Boolean, top: Boolean, bottom: Boolean) {
+        danmakuHideScroll = scroll; danmakuHideTop = top; danmakuHideBottom = bottom
+        danmakuView.setHideTypes(scroll, top, bottom)
+        if (!danmakuOn) { danmakuOn = true; danmakuView.visibility = View.VISIBLE }
+        uiPrefs?.edit()?.putBoolean("danmaku_hide_scroll", scroll)?.putBoolean("danmaku_hide_top", top)?.putBoolean("danmaku_hide_bottom", bottom)?.apply()
     }
 
     // ==================== 房间同步（对照 syncplay/client.py） ====================
@@ -5197,6 +5350,7 @@ class PlayerActivity : Activity() {
     private fun doExitPlayer() {
         if (finishing) return
         finishing = true
+        cancelAutoNext()
         stopPlaybackKeep()
         // 退出前记下当前进度（重进房间续播）
         saveRoomProgress(force = true)
@@ -5296,6 +5450,7 @@ class PlayerActivity : Activity() {
                 val items = withContext(Dispatchers.IO) { BiliDanmaku.fetch(r.cid, cookie) }
                 if (danmakuCid == r.cid) {
                     danmakuTotal = items.size
+                    danmakuMatchWarn = ""
                     danmakuView.setItems(items)
                     danmakuView.setPosition(posMs)
                     res?.let { if (it.cid == r.cid) updateInfoUi(it) }
@@ -5327,9 +5482,14 @@ class PlayerActivity : Activity() {
                 if (danmakuMatchKey != key) return@launch
                 if (result != null) {
                     applyMatchedItems(result.items, result.state, "${result.sourceName} · ${result.items.size} 条")
+                    val warn = if (result.fromCache) null else DanmakuMatch.episodeMismatch(
+                        pg, pagePart, title, result.state.episodeTitle)
+                    danmakuMatchWarn = warn ?: ""
+                    if (warn != null) toast(warn)
                 } else {
                     danmakuMatchState = null
                     danmakuMatchLabel = "未找到匹配，请尝试手动搜索"
+                    danmakuMatchWarn = ""
                     danmakuTotal = 0
                     res?.let { updateInfoUi(it) }
                 }
@@ -5350,6 +5510,7 @@ class PlayerActivity : Activity() {
         val offset = st?.offsetSec ?: 0
         danmakuMatchState = st
         danmakuMatchLabel = label ?: (st?.let { "${it.animeTitle} · ${it.episodeTitle}" } ?: "")
+        danmakuMatchWarn = ""
         danmakuTotal = raw.size
         danmakuView.timeOffsetMs = offset * 1000L
         danmakuView.setItems(raw)
