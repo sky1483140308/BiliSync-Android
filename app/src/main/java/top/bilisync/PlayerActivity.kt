@@ -114,6 +114,10 @@ object PlayBridge {
     @Volatile
     var playerOnRoomDestroyed: (() -> Unit)? = null
 
+    /** 房主离线等待态（4.1）：MainActivity 房主离线定时器触发 → 通知播放页暂停+横幅；房主回归清除 */
+    @Volatile
+    var playerOnOwnerWaiting: ((Boolean) -> Unit)? = null
+
     /** 播放页发评论 → 同步客户端 Chat */
     @Volatile
     var syncSendChat: ((String) -> Unit)? = null
@@ -465,6 +469,26 @@ class PlayerActivity : Activity() {
     @Volatile private var syncHoldUntil = 0L
     private var bufferingMarkCount = 0
     private var lastBufferingMarkAt = 0L
+    // mpv 内核硬重建：每部片源最多一次（recover 重试耗尽时触发）
+    private var mpvCoreRebuiltOnce = false
+
+    /** 硬重建 mpv 内核：普通 recover 只会重新 loadfile，内核僵死时毫无作用；
+     *  销毁并重建 MpvView/MPVLib 后由调用方重新加载当前片源。 */
+    private fun rebuildMpvCore() {
+        fileLog("mpv core rebuild start")
+        try { videoWrap.removeView(mpvView) } catch (_: Exception) {}
+        try {
+            MPVLib.removeObserver(mpvObserver)
+            MPVLib.removeLogObserver(mpvLog)
+        } catch (_: Exception) {}
+        try { mpvView.destroy() } catch (_: Exception) {}
+        mpvView = MpvView(this)
+        videoWrap.addView(mpvView, 0, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        initMpv()
+        fileLog("mpv core rebuild done")
+    }
     // 新用户预览暂停期间记录「房间最长进度」（毫秒）
     private var previewMaxPosMs = 0L
     // 字幕（B 站 CC/AI 字幕 + 夸克同目录外挂字幕本地叠加渲染；内嵌字幕交给 mpv 原生渲染）
@@ -520,6 +544,7 @@ class PlayerActivity : Activity() {
     private lateinit var tvTimeTotal: TextView
     private lateinit var tvBuffering: TextView
     private lateinit var tvWaitHint: TextView
+    private lateinit var tvOwnerWait: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var btnClose: PlayerIconView
     private lateinit var btnPip: PlayerIconView
@@ -616,6 +641,18 @@ class PlayerActivity : Activity() {
         PlayBridge.playerOnRestoreSource = { b, p -> restoreSourceAfterRejoin(b, p) }
         PlayBridge.playerOnUsers = { users -> onRoomUsers(users) }
         PlayBridge.playerOnRoomOwner = { runOnUiThread { if (!finishing) refreshRoomUi() } }
+        // 4.1 房主离线等待态：MainActivity 触发 → 暂停播放 + 常驻横幅；房主回归 → 清横幅，
+        // 播放由房主 paused=false 状态经 applyGlobalState 自动复播
+        PlayBridge.playerOnOwnerWaiting = { waiting ->
+            handler.post {
+                if (finishing) return@post
+                tvOwnerWait.visibility = if (waiting) View.VISIBLE else View.GONE
+                if (waiting && fileLoaded && !pauseFlag && !eofReached) {
+                    setPaused(true)
+                    updatePlayIcon()
+                }
+            }
+        }
         PlayBridge.playerOnChat = { user, msg -> onRoomChat(user, msg) }
         PlayBridge.playerOnSpeed = { sp -> applyRemoteSpeed(sp) }
         PlayBridge.playerOnDirectLink = { dl -> onRemoteDirectLink(dl) }
@@ -771,6 +808,26 @@ class PlayerActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { gravity = Gravity.CENTER }
+        }
+        // 房主离线等待横幅（4.1）：常驻顶部、可被控制栏盖住，房主回归后隐藏
+        tvOwnerWait = TextView(this).apply {
+            text = "房主离线，已暂停播放，等 TA 回来自动继续"
+            textSize = 12f
+            setTextColor(0xEEFFFFFF.toInt())
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(0xB3000000.toInt())
+                cornerRadius = dp(12).toFloat()
+            }
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            visibility = View.GONE
+            isClickable = false
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                topMargin = dp(56)
+            }
         }
 
         controls = FrameLayout(this)
@@ -1052,6 +1109,7 @@ class PlayerActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
         videoArea.addView(tvWaitHint)
+        videoArea.addView(tvOwnerWait)
         videoArea.addView(tvSubtitle)
         videoArea.addView(controls, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
@@ -2702,6 +2760,17 @@ class PlayerActivity : Activity() {
             showControls(autoHide = false)
             return
         }
+        // 拖到片尾（seek 到时长附近）时 mpv 的 END_FILE 可能先于 eof-reached 属性到达：
+        // 位置已在片尾 ±1.5s 内按「正常播完」处理。否则会走「播放中断 recover」→ 从片尾位置
+        // 重新加载 → 立刻又 END_FILE → 无限 recover 循环，之后 mpv 内核僵死、切 P/换源全部失效
+        //（用户实测：上一 P 播完没及时切 P，之后完全卡死）。
+        val eofDur = if (videoDurationMs > 0) videoDurationMs else durationMs
+        if (eofDur > 0 && posMs >= eofDur - 1500L) {
+            eofReached = true
+            fileLog("end-of-file by pos=${posMs / 1000.0}（eof-reached 属性未置位），按正常播完处理")
+            showControls(autoHide = false)
+            return
+        }
         val gen = loadGen
         if (fileLoaded) {
             // 播放中途被中断（网络断开/出错）：若进度不再推进则重新解析续播
@@ -2915,6 +2984,8 @@ class PlayerActivity : Activity() {
                 // 切源窗口：房主本机换 P / 换源也要登记（成员跟随路径已各自 markSourceSwitch），
                 // 否则 applyGlobalState 的 8s 旧集状态保护不生效
                 PlayBridge.markSourceSwitch()
+                // 新片源：内核重建机会重置（每部片源最多硬重建一次）
+                mpvCoreRebuiltOnce = false
                 // 房主：回广播 Set.file 让服务端用户表收敛到房主片源（换源不被旧片源否决）。
                 // 成员：绝不广播 Set.file/直链（无权改房间片源），只本地 adoptFile 收敛自己的 fileIdentity。
                 if (iAmPublisher) {
@@ -5147,9 +5218,19 @@ class PlayerActivity : Activity() {
         recoverCount++
         val maxRecover = if (res?.isQuark == true) 5 else 3
         if (recoverCount > maxRecover) {
-            fileLog("recover give up: $reason")
-            showError("播放出错（$reason）\n（点此重试）")
-            return
+            // 普通重试耗尽前，先硬重建一次 mpv 内核：片尾反复 recover 后内核可能僵死
+            //（loadfile 无任何响应、永远不 file-loaded，日志表现为 load timeout 循环），
+            // 重建后再给一轮完整重试；仍失败才真正放弃。
+            if (!mpvCoreRebuiltOnce) {
+                mpvCoreRebuiltOnce = true
+                recoverCount = 0
+                fileLog("recover escalate: rebuild mpv core then retry")
+                rebuildMpvCore()
+            } else {
+                fileLog("recover give up: $reason")
+                showError("播放出错（$reason）\n（点此重试）")
+                return
+            }
         }
         val pos = posMs
         Log.d(TAG, "recover #$recoverCount reason=$reason pos=$pos")
@@ -5764,6 +5845,7 @@ class PlayerActivity : Activity() {
         PlayBridge.playerOnRoomOwner = null
         PlayBridge.playerOnChat = null
         PlayBridge.playerOnSpeed = null
+        PlayBridge.playerOnOwnerWaiting = null
         PlayBridge.playerOnDirectLink = null
         PlayBridge.playerOnRequestOwnerPlay = null
         PlayBridge.currentFileId = ""

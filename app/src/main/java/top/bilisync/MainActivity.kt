@@ -2867,6 +2867,8 @@ class MainActivity : Activity() {
     private fun cancelOwnerGoneChecks() {
         handler.removeCallbacks(ownerGoneRunnable)
         handler.removeCallbacks(ownerOfflineToastRunnable)
+        // 注意：这里不 clearing 等待态——onUsers 每秒都会进来，房主仍离线时不能误清横幅。
+        // 等待态只在「房主回到 List」或房间真正结束时清除。
     }
     private val ownerOfflineToastRunnable = Runnable {
         val owner = roomOwnerName
@@ -2880,13 +2882,34 @@ class MainActivity : Activity() {
         val code = currentRoom
         if (code.isEmpty() || owner.isEmpty() || owner == myName) return@Runnable
         if (PlayBridge.lastUsers.contains(owner)) return@Runnable
-        log("房主 $owner 已离线，房间 $code 自动解散（成员退出）")
-        dissolveRoomByOwner("房主已离开，房间已解散")
+        // 4.1 房主离线等待语义（SyncWe 式）：不再解散房间、不写 room_destroyed、不清 PIN——
+        // 那正是「房主网络抖 2.5 分钟 → 房间被误解散 → 房间码+口令永久进不去」的根因。
+        // 改为通知播放页暂停+横幅，保持连接与心跳；房主回到 List 后 cancelOwnerGoneChecks 清等待态，
+        // 播放由房主 paused=false 状态经 applyGlobalState 自动复播。
+        log("房主 $owner 已离线，房间 $code 进入等待（不解散），恢复后自动继续")
+        enterOwnerWaiting(owner)
+    }
+
+    // 房主离线等待态标记（成员端；房主自己不会进入）
+    private var ownerWaiting = false
+
+    private fun enterOwnerWaiting(owner: String) {
+        if (ownerWaiting) return
+        ownerWaiting = true
+        PlayBridge.playerOnOwnerWaiting?.invoke(true)
+        Toast.makeText(this, "房主 $owner 离线，已暂停播放，等 TA 回来自动继续", Toast.LENGTH_LONG).show()
+    }
+
+    private fun exitOwnerWaitingIfAny() {
+        if (!ownerWaiting) return
+        ownerWaiting = false
+        PlayBridge.playerOnOwnerWaiting?.invoke(false)
     }
 
     /** 房主解散/离线：立即销毁房间，并让前台播放页/本机退出房间 */
     private fun dissolveRoomByOwner(toastMsg: String) {
         cancelOwnerGoneChecks()
+        exitOwnerWaitingIfAny()
         cancelJoinVerify()
         val code = currentRoom
         val inPlayer = PlayBridge.playerOnRoomDestroyed
@@ -2929,6 +2952,7 @@ class MainActivity : Activity() {
         LocalStore.cancelRoomDestroy(this, room)
         myName = currentNickname()
         currentRoom = room
+        ownerWaiting = false
         etRoom.setText(room)
         // 保留该房间上次的片源记录（不要用「等待选片」覆盖），用作 List 快照无片源时的恢复回退
         val keep = LocalStore.rooms(this).firstOrNull { it.code.equals(room, true) }
@@ -3571,6 +3595,9 @@ class MainActivity : Activity() {
                 // 分级：20 秒轻提示（不解散），150 秒仍不在线才解散；期间房主重连回 List 会取消两级定时器
                 handler.postDelayed(ownerOfflineToastRunnable, OWNER_GONE_TOAST_MS)
                 handler.postDelayed(ownerGoneRunnable, OWNER_GONE_DISSOLVE_MS)
+            } else if (ownerWaiting && owner.isNotEmpty() && users.contains(owner)) {
+                // 房主回到成员列表：清等待态；播放由房主 paused=false 状态经 applyGlobalState 自动复播
+                exitOwnerWaitingIfAny()
             }
         }
         override fun onRoomOwner(nickname: String) {
