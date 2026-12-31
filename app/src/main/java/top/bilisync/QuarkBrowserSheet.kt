@@ -2,14 +2,17 @@ package top.bilisync.clean
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.widget.ImageView
 import android.text.InputType
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,6 +33,8 @@ object QuarkBrowserSheet {
     ) {
         val act = c as? Activity ?: return
         val sheet = IosSheet.create(act)
+        // 文件浏览器要展示较长列表：提高到屏高 90%，由浮层自身的滚动承载整页滚动
+        sheet.maxHeightRatio = 0.9f
         sheet.largeTitle("夸克网盘", "登录后浏览我的私有文件，选片即可播放或同步给房间成员。")
 
         // ---- Cookie 输入区（默认折叠） ----
@@ -74,25 +79,68 @@ object QuarkBrowserSheet {
         ).apply { setPadding(dp(act, 32), dp(act, 8), dp(act, 32), 0) })
         sheet.add(cookieWrap)
 
+        // ---- 全盘搜索栏（iOS 风格：灰底圆角搜索框 + 清除 + 搜索） ----
+        val searchBar = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(act, 16), dp(act, 8), dp(act, 16), dp(act, 4))
+        }
+        val searchInput = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Ios.FILL)
+                cornerRadius = Ios.dpf(act, 10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(act, 38), 1f)
+            setPadding(dp(act, 10), 0, dp(act, 6), 0)
+        }
+        searchInput.addView(ImageView(act).apply {
+            setImageDrawable(GlyphDrawable("search", Ios.SUBTITLE, dp(act, 16).toFloat()))
+            layoutParams = LinearLayout.LayoutParams(dp(act, 16), dp(act, 16)).apply { rightMargin = dp(act, 8) }
+        })
+        val etSearch = EditText(act).apply {
+            hint = "搜索文件名 / 片名（全盘）"
+            setHintTextColor(Ios.TERTIARY)
+            setTextColor(Ios.LABEL)
+            textSize = 15f
+            isSingleLine = true
+            background = null
+            includeFontPadding = false
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        searchInput.addView(etSearch)
+        val btnClear = TextView(act).apply {
+            text = "✕"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Ios.SUBTITLE)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(act, 28), dp(act, 28))
+            setOnClickListener { etSearch.setText("") }
+        }
+        searchInput.addView(btnClear)
+        searchBar.addView(searchInput)
+        val btnSearch = Ios.tv(act, "搜索", Ios.Type.SUB, Ios.BLUE).apply {
+            setPadding(dp(act, 12), dp(act, 8), dp(act, 2), dp(act, 8))
+            isClickable = true
+            IosUi.ripple(act)?.let { foreground = it }
+        }
+        searchBar.addView(btnSearch)
+        sheet.add(searchBar)
+
         // ---- 状态行 ----
         val tvStatus = Ios.tv(act, "", 13f, Ios.SUBTITLE).apply {
             setPadding(dp(act, 20), dp(act, 18), dp(act, 20), dp(act, 6))
         }
         sheet.add(tvStatus)
 
-        // ---- 文件列表（固定高度可滚动卡片） ----
+        // ---- 文件列表卡片：直接铺在浮层内容流里，跟随 IosSheet 外层滚动 ----
+        // 不能在浮层里再嵌一个固定高度 ScrollView：内层垂直滑动会被外层 ScrollView 拦截，
+        // 结果只能看到前几条、滑不动也搜不到后面的文件。
         val listBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(act).apply {
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            addView(listBox, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 320)
-            ).apply {
-                leftMargin = dp(act, 16)
-                rightMargin = dp(act, 16)
-            }
-        }
         val listCard = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
@@ -100,7 +148,10 @@ object QuarkBrowserSheet {
                 cornerRadius = Ios.dpf(act, 12).toFloat()
             }
             clipToOutline = true
-            addView(scroll)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(act, 16); rightMargin = dp(act, 16) }
+            addView(listBox, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         sheet.add(listCard)
 
@@ -114,6 +165,7 @@ object QuarkBrowserSheet {
         fun setCookieVisible(show: Boolean, status: String? = null) {
             cookieWrap.visibility = if (show) View.VISIBLE else View.GONE
             if (status != null) tvStatus.text = status
+            sheet.resizeToContent()
         }
 
         val dirStack = ArrayDeque<Pair<String, String>>()
@@ -121,15 +173,33 @@ object QuarkBrowserSheet {
         var page = 1
         var hasMorePages = false
         var loadDir: ((String, String, String, Int) -> Unit)? = null
+        // 全盘搜索状态
+        var searchMode = false
+        var searchKeyword = ""
+        var searchPage = 1
+        var searchHasMore = false
+        var doSearch: ((String, Int, Boolean) -> Unit)? = null
 
         fun addRow(row: View) {
             if (listBox.childCount > 0) listBox.addView(Ios.hairline(act, 52))
             listBox.addView(row)
         }
 
-        fun renderFiles(files: List<QuarkParser.QuarkFile>, dirName: String) {
-            listBox.removeAllViews()
-            if (dirStack.size > 1) {
+        fun renderFiles(files: List<QuarkParser.QuarkFile>, dirName: String, isSearch: Boolean = false, append: Boolean = false) {
+            if (!append) listBox.removeAllViews()
+            else if (listBox.childCount > 0) listBox.addView(Ios.hairline(act, 52))
+            // 搜索结果里点文件夹 → 退出搜索、进入该目录浏览
+            fun openSearchDir(f: QuarkParser.QuarkFile) {
+                searchMode = false
+                etSearch.setText("")
+                btnClear.visibility = View.GONE
+                dirStack.clear()
+                dirStack.addLast("0" to "根目录")
+                dirStack.addLast(f.fid to f.name)
+                page = 1
+                loadDir?.invoke(QuarkParser.cleanCookie(etCookie.text.toString()), f.fid, f.name, 1)
+            }
+            if (!isSearch && dirStack.size > 1) {
                 addRow(Ios.row(act, "返回上级", value = dirName, titleColor = Ios.BLUE) {
                     dirStack.removeLast()
                     page = 1
@@ -138,7 +208,8 @@ object QuarkBrowserSheet {
                 })
             }
             // 整季剧集目录：按集数排序成 P1..Pn，仅房主可切；存 fid→集号 映射（只房主本机需要）
-            if (dirStack.size > 1) {
+            // 搜索是跨目录全盘结果，不套「分 P 播放本目录」
+            if (!isSearch && dirStack.size > 1) {
                 val series = QuarkParser.seriesEpisodes(files)
                 if (series.size >= 2) {
                     val cur = dirStack.last()
@@ -182,9 +253,12 @@ object QuarkBrowserSheet {
             }
             val visible = files.filter { it.isDir || it.isVideo }
             if (visible.isEmpty()) {
-                listBox.addView(Ios.tv(act, "该目录没有可播放的文件", 15f, Ios.SUBTITLE).apply {
+                if (!append) listBox.addView(Ios.tv(act,
+                    if (isSearch) "没有找到匹配「$searchKeyword」的文件" else "该目录没有可播放的文件",
+                    15f, Ios.SUBTITLE).apply {
                     setPadding(dp(act, 16), dp(act, 20), dp(act, 16), dp(act, 20))
                 })
+                sheet.resizeToContent()
                 return
             }
             for (f in visible) {
@@ -218,10 +292,14 @@ object QuarkBrowserSheet {
                         return@setOnClickListener
                     }
                     if (f.isDir) {
-                        dirStack.addLast(f.fid to f.name)
-                        page = 1
-                        val cur = dirStack.last()
-                        loadDir?.invoke(ck, cur.first, cur.second, 1)
+                        if (isSearch) {
+                            openSearchDir(f)
+                        } else {
+                            dirStack.addLast(f.fid to f.name)
+                            page = 1
+                            val cur = dirStack.last()
+                            loadDir?.invoke(ck, cur.first, cur.second, 1)
+                        }
                     } else {
                         sheet.dismiss()
                         val matchedSub = QuarkParser.matchSubtitles(f.name, files).firstOrNull()
@@ -230,13 +308,19 @@ object QuarkBrowserSheet {
                 }
                 addRow(row)
             }
-            if (hasMorePages) {
+            if (isSearch && searchHasMore) {
+                addRow(Ios.row(act, "加载更多结果", titleColor = Ios.BLUE) {
+                    doSearch?.invoke(searchKeyword, searchPage + 1, true)
+                })
+            } else if (!isSearch && hasMorePages) {
                 addRow(Ios.row(act, "加载下一页", titleColor = Ios.BLUE) {
                     page++
                     val cur = dirStack.last()
                     loadDir?.invoke(QuarkParser.cleanCookie(etCookie.text.toString()), cur.first, cur.second, page)
                 })
             }
+            // 目录/搜索结果异步回来后按内容重算浮层高度（不超过 90% 屏高，超出由浮层滚动）
+            sheet.resizeToContent()
         }
 
         loadDir = fun(cookie: String, fid: String, title: String, pageNo: Int) {
@@ -263,6 +347,70 @@ object QuarkBrowserSheet {
                 }
             }
         }
+
+        doSearch = fun(keyword: String, pageNo: Int, append: Boolean) {
+            val ck = QuarkParser.cleanCookie(etCookie.text.toString())
+            if (ck.isEmpty()) {
+                setCookieVisible(true, "请先填写夸克 Cookie")
+                return
+            }
+            val kw = keyword.trim()
+            if (kw.isEmpty()) return
+            searchMode = true
+            searchKeyword = kw
+            searchPage = pageNo
+            tvStatus.text = if (append) "正在加载更多「$kw」…" else "正在全盘搜索「$kw」…"
+            btnSearch.isEnabled = false
+            btnSearch.alpha = 0.5f
+            scope.launch {
+                try {
+                    val res = withContext(Dispatchers.IO) { QuarkParser.search(ck, kw, pageNo, 50) }
+                    LocalStore.setQuarkCookie(act, ck)
+                    searchHasMore = res.hasMore
+                    val visibleCount = res.files.count { it.isDir || it.isVideo }
+                    setCookieVisible(false, "搜索「$kw」· ${if (append) "已追加" else "找到"} $visibleCount 个视频/文件夹")
+                    renderFiles(res.files, kw, isSearch = true, append = append)
+                } catch (e: Exception) {
+                    val msg = e.message ?: "未知错误"
+                    val expired = QuarkParser.looksLikeCookieExpired(msg)
+                    tvStatus.text = if (expired) "Cookie 已失效，请重新粘贴后登录" else "搜索失败：$msg"
+                    if (expired) setCookieVisible(true, "Cookie 已失效，请重新粘贴后登录")
+                    Toast.makeText(act, "夸克搜索：$msg", Toast.LENGTH_LONG).show()
+                } finally {
+                    btnSearch.isEnabled = true
+                    btnSearch.alpha = 1f
+                }
+            }
+        }
+
+        btnSearch.setOnClickListener {
+            val kw = etSearch.text.toString().trim()
+            if (kw.isEmpty()) {
+                Toast.makeText(act, "请输入要搜索的文件名 / 片名", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            doSearch?.invoke(kw, 1, false)
+        }
+        etSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                btnSearch.performClick()
+                true
+            } else false
+        }
+        etSearch.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                btnClear.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                // 清空搜索框 → 回到当前目录浏览
+                if (s.isNullOrEmpty() && searchMode) {
+                    searchMode = false
+                    val cur = dirStack.last()
+                    val ck = QuarkParser.cleanCookie(etCookie.text.toString())
+                    if (ck.isNotEmpty()) loadDir?.invoke(ck, cur.first, cur.second, 1)
+                }
+            }
+        })
 
         toggleCookie = {
             if (cookieWrap.visibility == View.VISIBLE && LocalStore.quarkCookie(act).isNotEmpty()) {

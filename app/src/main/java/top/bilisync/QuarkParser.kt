@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -258,21 +259,69 @@ object QuarkParser {
         ensureOk(root, "列目录")
         val data = root.getAsJsonObject("data") ?: throw Exception("夸克返回缺少 data")
         val arr = data.getAsJsonArray("list") ?: throw Exception("夸克返回缺少文件列表")
+        val files = parseFileList(arr)
+        // 夸克分页元信息在顶层 metadata（_total）
+        val topMeta = root.getAsJsonObject("metadata")
+        val total = topMeta?.get("_total")?.takeIf { it.isJsonPrimitive }?.asInt
+            ?: data.getAsJsonObject("metadata")?.get("total")?.takeIf { it.isJsonPrimitive }?.asInt
+            ?: -1
+        val hasMore = if (total >= 0) page * size < total else files.size >= size
+        return FolderResult(files, page, hasMore)
+    }
+
+    /** 公共文件项解析（列目录 / 全盘搜索共用） */
+    private fun parseFileList(arr: com.google.gson.JsonArray): List<QuarkFile> {
         val files = ArrayList<QuarkFile>()
         for (e in arr) {
+            if (!e.isJsonObject) continue
             val o = e.asJsonObject
             val fid = o.get("fid")?.takeIf { it.isJsonPrimitive }?.asString ?: continue
             val name = o.get("file_name")?.takeIf { it.isJsonPrimitive }?.asString ?: continue
             val isDir = o.get("dir")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
             val sizeB = o.get("size")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-            val cat = o.get("category")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+            // 列目录的 category 是字符串（"video"），搜索接口是数字（1=视频，4=其他，0=文件夹）
+            val catEl = o.get("category")?.takeIf { it.isJsonPrimitive }
+            val cat = when {
+                catEl == null -> ""
+                catEl.asString == "1" -> "video"
+                else -> catEl.asString
+            }
             val token = o.get("share_fid_token")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
             files.add(QuarkFile(fid, name, sizeB, isDir, cat, token))
         }
-        // 夸克分页元信息在顶层 metadata（_total）
-        val topMeta = root.getAsJsonObject("metadata")
-        val total = topMeta?.get("_total")?.takeIf { it.isJsonPrimitive }?.asInt
-            ?: data.getAsJsonObject("metadata")?.get("total")?.takeIf { it.isJsonPrimitive }?.asInt
+        return files
+    }
+
+    /**
+     * 全盘搜索文件（夸克网页搜索接口，走账号 Cookie）：
+     * GET https://drive-pc.quark.cn/1/clouddrive/file/search?pr=ucpro&fr=pc&q=<关键词>&_page=1&_size=50&_fetch_total=1&_sort=...&_is_hl=1
+     * 夸克前端实测参数；q 为搜索词，跨所有目录搜文件名，命中项含 pdir_fid / hl_file_name。
+     */
+    fun search(cookie: String, query: String, page: Int = 1, size: Int = 50): FolderResult {
+        val ck = cleanCookie(cookie)
+        if (ck.isEmpty()) throw Exception("请先填写夸克网盘 Cookie")
+        if (!hasLoginFields(ck)) throw Exception(
+            "Cookie 缺少登录态字段 __pus / __puus：请从 pan.quark.cn 的请求头完整复制 Cookie 值"
+        )
+        if (query.isBlank()) return FolderResult(emptyList(), 1, false)
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "$BASE/search?pr=ucpro&fr=pc&q=$q&_page=$page&_size=$size" +
+            "&_fetch_total=1&_sort=file_type:asc,updated_at:desc&_is_hl=1"
+        val req = Request.Builder()
+            .url(url)
+            .header("Cookie", ck)
+            .header("User-Agent", UA)
+            .header("Referer", REFERER)
+            .header("Origin", "https://pan.quark.cn")
+            .get()
+            .build()
+        val body = exec(req)
+        val root = gson.fromJson(body, JsonObject::class.java) ?: throw Exception("夸克返回空响应")
+        ensureOk(root, "搜索")
+        val data = root.getAsJsonObject("data")
+        val arr = data?.getAsJsonArray("list")
+        val files = if (arr != null) parseFileList(arr) else emptyList()
+        val total = root.getAsJsonObject("metadata")?.get("_total")?.takeIf { it.isJsonPrimitive }?.asInt
             ?: -1
         val hasMore = if (total >= 0) page * size < total else files.size >= size
         return FolderResult(files, page, hasMore)
