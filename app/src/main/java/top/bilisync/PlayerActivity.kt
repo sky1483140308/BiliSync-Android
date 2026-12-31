@@ -471,6 +471,8 @@ class PlayerActivity : Activity() {
     private var lastBufferingMarkAt = 0L
     // mpv 内核硬重建：每部片源最多一次（recover 重试耗尽时触发）
     private var mpvCoreRebuiltOnce = false
+    // 最近一次「正常播完到片尾」的时刻：EOF 后 mpv 内核大概率僵死，切换片源前直接重建
+    @Volatile private var lastFileEndedAt = 0L
 
     /** 硬重建 mpv 内核：普通 recover 只会重新 loadfile，内核僵死时毫无作用；
      *  销毁并重建 MpvView/MPVLib 后由调用方重新加载当前片源。 */
@@ -2757,6 +2759,7 @@ class PlayerActivity : Activity() {
         if (System.currentTimeMillis() < ignoreEndFileUntil) return
         if (eofReached) {
             // 正常播完
+            lastFileEndedAt = System.currentTimeMillis()
             showControls(autoHide = false)
             return
         }
@@ -2767,6 +2770,7 @@ class PlayerActivity : Activity() {
         val eofDur = if (videoDurationMs > 0) videoDurationMs else durationMs
         if (eofDur > 0 && posMs >= eofDur - 1500L) {
             eofReached = true
+            lastFileEndedAt = System.currentTimeMillis()
             fileLog("end-of-file by pos=${posMs / 1000.0}（eof-reached 属性未置位），按正常播完处理")
             showControls(autoHide = false)
             return
@@ -2852,6 +2856,9 @@ class PlayerActivity : Activity() {
     private fun applyResult(r: BiliParser.Result, autoPlay: Boolean, startPosMs: Long, previewPause: Boolean = false) {
         fileLog("applyResult title=${r.title} q=${r.quality} dash=${r.isDash} v=${r.videoUrl?.take(80)} a=${r.audioUrl?.take(80)} play=${r.playUrl.take(80)} start=$startPosMs autoPlay=$autoPlay probe=${BiliParser.lastProbeInfo.take(260)}")
         hideWaitHint()
+        // 记录「加载前的 EOF 状态」（下方重置块会把 eofReached 清掉）：上一部片源播到片尾时，
+        // mpv 内核大概率已僵死，加载前直接换新内核
+        val priorEof = eofReached
         // 切换片源瞬间可能拿到上一个片源的旧进度（可能超出新视频时长导致 mpv 卡在缓冲）：越界则从 0 开始
         val startMs = if (r.durationSec > 0 && startPosMs >= r.durationSec * 1000L - 1000L) 0L else startPosMs.coerceAtLeast(0L)
         previewPaused = previewPause
@@ -2887,6 +2894,12 @@ class PlayerActivity : Activity() {
         // 注意：stop 会让 mpv 为旧文件补发 END_FILE，必须屏蔽这段窗口，否则 8 秒后会把
         // 「大文件（如 Remux 的 moov 头几十 MB、要下载几十秒才 file-loaded）还在读头」误判失败并 recover，
         // 每次 recover 又重新下载头部，形成永远卡在缓冲的循环。
+        // EOF 后 mpv 内核大概率僵死（实测 loadfile 无任何响应，要等 3 次加载超时约 65s 才靠
+        // 内核重建救回）：检测到「上一部片源刚播到片尾」时，直接换新内核加载，把 65s 卡死变成 1s
+        if (priorEof || System.currentTimeMillis() - lastFileEndedAt < 60_000L) {
+            fileLog("previous source ended at EOF -> rebuild mpv core before load")
+            rebuildMpvCore()
+        }
         ignoreEndFileUntil = System.currentTimeMillis() + 2000
         try { mpvView.stop() } catch (_: Exception) {}
         if (dash) {
@@ -4609,6 +4622,10 @@ class PlayerActivity : Activity() {
      */
     private fun applyGlobalState(position: Double, paused: Boolean, doSeek: Boolean, setBy: String?, messageAge: Double) {
         if (!isSyncOn() || !fileLoaded) return
+        // 过滤自己的回显（服务器会把本机 State 原样广播回发送者，setBy=自己）：与 iOS/官方客户端一致。
+        // 不滤的话切 P 瞬间本机在上一 P 位置的回显会把「首次对齐」拽回上一 P 的进度
+        // ——「切到下一 P 进度条直接跳到上一 P 播放位置」的元凶。
+        if (setBy != null && setBy == myName) return
         // 新加入预览暂停：本地保持暂停，只把进度条/画面位置对齐到房间当前进度；不上报、不跟随暂停态变化
         if (previewPaused) {
             val target = position + if (!paused) messageAge else 0.0
@@ -4679,16 +4696,14 @@ class PlayerActivity : Activity() {
             globalPosMs = targetMs
             return
         }
-        // 切 P / 换源窗口保护：切换后 8s 内，其他成员/服务端可能还停在旧集位置（如上一 P 播到 5 分钟），
-        // 跟随它们会把新 P 的进度条直接拽到那个位置（「切到下一 P 直接跳到上一 P 的 5 分钟处」）。
-        // 窗口内只认房主状态、自己的回显、带 setBy 的真实暂停、以及与自己接近（±3s）的状态；
-        // 房主显式拖动（doRemoteSeek）与下方暂停/复播命令不受影响。
+        // 切 P / 换源窗口保护：切换后 8s 内，其他成员/服务端/房主旧集回显都可能还停在旧集位置
+        //（如上一 P 播到 5 分钟），跟随它们会把新 P 的进度条直接拽到那个位置。
+        // 窗口内只放行：与自己接近（±3s）的状态、带 setBy 的真实暂停、房主显式拖动（doSeek）；
+        // 其余一律丢弃，等窗口结束后按房主新集进度对齐。
         if (System.currentTimeMillis() - PlayBridge.sourceSwitchAtMs < 8000L && !(doSeek && setBy != myName)) {
-            val ownerName = PlayBridge.roomOwner
-            val fromOwner = ownerName.isNotEmpty() && setBy == ownerName
             val realPause = paused && setBy != null
             val near = Math.abs(localSec - target) <= 3.0
-            if (ownerName.isNotEmpty() && !fromOwner && !near && !realPause && setBy != myName) {
+            if (!near && !realPause) {
                 fileLog("sync apply drop stale-old-P state in switch window setBy=$setBy target=${targetMs / 1000.0} local=$localSec")
                 globalPaused = paused
                 globalPosMs = targetMs
