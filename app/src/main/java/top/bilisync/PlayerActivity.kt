@@ -474,6 +474,7 @@ class PlayerActivity : Activity() {
     private var stableUntil = 0L
     private var chaseFailCount = 0
     private var chaseMutedUntil = 0L
+    private var lastCatchUpJumpAt = 0L
     private var wasBuffering = false
     private var syncSyncedOnce = false
     private var entered = false
@@ -3195,6 +3196,10 @@ class PlayerActivity : Activity() {
         danmakuView.setPosition(clamped)
         lastLocalActionAt = System.currentTimeMillis()
         chaseRateApplied = 0f
+        chaseFailCount = 0
+        chaseMutedUntil = 0L
+        lastCatchUpJumpAt = 0L
+        stableUntil = System.currentTimeMillis() + 800L
         setSpeed(userSpeed)
         firstGlobalApplied = true
         fileLog("manual resync to room pos=${clamped / 1000.0} local=${posMs / 1000.0}")
@@ -4970,6 +4975,9 @@ class PlayerActivity : Activity() {
 
     /** 每次整跳后给 3s 稳定期；连续 3 次仍未稳定 → 熔断 45 秒（暂停/复播不受影响） */
     private fun noteCatchUpJump(now: Long) {
+        // 只统计「连续」追赶：两次整跳间隔超过 10s 说明已稳定过，重新计数
+        if (now - lastCatchUpJumpAt > 10_000L) chaseFailCount = 0
+        lastCatchUpJumpAt = now
         stableUntil = now + 3000L
         chaseFailCount++
         if (chaseFailCount >= 3) {
