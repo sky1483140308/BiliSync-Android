@@ -4847,7 +4847,8 @@ class PlayerActivity : Activity() {
      */
     /**
      * 成员=纯跟随房主（SyncWe 式权限模型，大扫除版，与 iOS 同款）：
-     *  · 只处理 setBy==roomOwner 的状态；无主占位/其他成员状态一律无视
+     *  · 位置纠偏只处理 setBy==roomOwner 的状态；无主占位无视
+     *  · 暂停/复播标志跟随任意非自己回显的房间 playstate（任何成员都能暂停房间，不能只认房主 setBy）
      *  · 房主拖动(doSeek)立即跟随（穿透缓冲）；暂停/复播无条件跟随；位置纠偏双向跟随房主
      *  · 本机是房主时：只跟随成员的暂停/复播标志（成员位置不参与基准，pos≈0 占位不会掐停房主）
      *  · 之前叠的切源窗口/sync-hold/缓冲风暴/nosetby/接近豁免/倍速追赶等守卫全部删除——
@@ -4874,8 +4875,43 @@ class PlayerActivity : Activity() {
             return
         }
 
-        // ③ 本机是成员：只认房主状态（房主未确立时等待 OWNER 广播后自动开始跟随）
-        if (PlayBridge.roomOwner.isEmpty() || setBy != PlayBridge.roomOwner) return
+        // ③ 本机是成员：房主未确立（刚进房/独立播放）先不处理，等 OWNER 广播后自动开始跟随
+        if (PlayBridge.roomOwner.isEmpty()) return
+
+        // ③-a 非房主来源的房间 playstate（例如其他成员 二桥 暂停/复播）：
+        //   Syncplay 的 playstate 是「房间级」权威，任何成员暂停都会把房间置 paused=true（setBy=该成员）；
+        //   旧实现直接 return 忽略 → 本机继续播并上报 paused=false，把服务端房间态顶回播放中，
+        //   暂停方再发 paused=true……全房 paused 每 0.5s 乒乓（日志实锤：二桥 paused@400.57 ↔ 三更 playing@406）。
+        //   所以暂停/复播标志跟随任意非自己回显的来源；位置纠偏 / doSeek 仍只认房主，防止成员互拽进度。
+        if (setBy != PlayBridge.roomOwner) {
+            val t = position + if (!paused) messageAge else 0.0
+            val tMs = (t * 1000.0).toLong().coerceAtLeast(0L)
+            if (paused && !pauseFlag) {
+                // 暂停前偏差过大（如暂停期间本机仍在播）先对齐房间位置再停，避免恢复后差几秒
+                if (t > 1.0 && Math.abs(posMs - tMs) > 2500L) {
+                    mpvSeek(tMs)
+                    danmakuView.setPosition(tMs)
+                    stableUntil = now + 800L
+                }
+                setPaused(true)
+                toast("${setBy ?: "成员"} 暂停了播放")
+                globalPaused = true
+                globalPosMs = tMs
+                updatePlayIcon()
+            } else if (!paused && pauseFlag) {
+                setPaused(false)
+                if (t > 1.0 && Math.abs(posMs - tMs) > 2000L) {
+                    mpvSeek(tMs)
+                    danmakuView.setPosition(tMs)
+                    stableUntil = now + 800L
+                }
+                toast("继续播放")
+                globalPaused = false
+                globalPosMs = tMs
+                updatePlayIcon()
+            }
+            return
+        }
 
         // 进房预览暂停：本地保持暂停，只把进度对齐到房主当前进度；不上报、不跟随暂停态变化
         if (previewPaused) {
@@ -4946,6 +4982,13 @@ class PlayerActivity : Activity() {
         // 位置只镜像不 seek（房主 paused@0 不会把成员拽回开头）。
         if (paused) {
             if (!pauseFlag) {
+                // 暂停前若本机位置与房间差异过大（如暂停命令被缓冲/延迟），先对齐再停，
+                // 否则会停在和房主差几秒的位置，恢复后整段错位
+                if (target > 1.0 && Math.abs(posMs - targetMs) > 2500L) {
+                    mpvSeek(targetMs)
+                    danmakuView.setPosition(targetMs)
+                    stableUntil = now + 800L
+                }
                 setPaused(true)
                 toast("${setBy ?: "房主"} 暂停了播放")
             }
@@ -4958,6 +5001,13 @@ class PlayerActivity : Activity() {
         // 房主复播：无条件穿透跟随
         if (pauseFlag) {
             setPaused(false)
+            // 恢复瞬间对齐：暂停期间双方进度可能错开，差 >2s 直接整跳；
+            // 不能只靠后面的 0.95x 慢追（5s 差距要追 ~100s，日志实锤恢复后一直领先 5s）
+            if (target > 1.0 && Math.abs(posMs - targetMs) > 2000L) {
+                mpvSeek(targetMs)
+                danmakuView.setPosition(targetMs)
+                stableUntil = now + 800L
+            }
             toast("继续播放")
         }
         globalPaused = false
