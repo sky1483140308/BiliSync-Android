@@ -529,7 +529,15 @@ class SyncplayClient(
                                 // 房主直链分片：不显示为聊天，收齐后回调上层。
                                 // Syncplay 会把 Chat 广播回发送者自身：自己的直链无需再接收处理，
                                 // 否则每发一次链接都会触发一轮 onRemoteDirectLink→apply（风暴/新旧片源回跳）
-                                if (user != username) handleLinkChunk(msg.removePrefix(LINK_PREFIX))
+                                if (user != username) {
+                                    // 自愈认主：服务器不回放历史聊天，后加入的成员收不到 SYNCOWNER 广播；
+                                    // 协议上只有房主会发直链（SYNCLINK），roomOwner 为空时以直链发送者认主
+                                    if (roomOwner.isEmpty() && user.isNotEmpty()) {
+                                        roomOwner = user
+                                        ui { callbacks.onRoomOwner(user) }
+                                    }
+                                    handleLinkChunk(msg.removePrefix(LINK_PREFIX))
+                                }
                             }
                             msg.startsWith(OWNER_PREFIX) -> {
                                 // 房主声明：忽略自身回显；发送者必须就是被声明的昵称本人（防冒名声明房主）
