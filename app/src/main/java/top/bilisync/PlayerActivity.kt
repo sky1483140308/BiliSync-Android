@@ -4393,9 +4393,16 @@ class PlayerActivity : Activity() {
 
         val r = res
         val suggested = initialKeyword.ifBlank {
-            val t = r?.title.orEmpty()
-            val cleaned = DanmakuMatch.cleanKeyword(t)
-            if (cleaned.length >= 2) cleaned else DanmakuMatch.cleanKeyword(r?.pages?.getOrNull(pageIndex - 1)?.part.orEmpty())
+            val t = r?.title.orEmpty().trim()
+            if (r?.isQuark == true) {
+                // 夸克网盘：搜索弹幕默认填文件名（去扩展名，保留集号/原始标题），方便识别和手动改词
+                val name = t.substringAfterLast('/').substringAfterLast('\\')
+                val stem = name.replace(Regex("\\.[A-Za-z0-9]{2,4}$"), "").trim()
+                if (stem.length >= 2) stem else name.ifBlank { DanmakuMatch.cleanKeyword(t) }
+            } else {
+                val cleaned = DanmakuMatch.cleanKeyword(t)
+                if (cleaned.length >= 2) cleaned else DanmakuMatch.cleanKeyword(r?.pages?.getOrNull(pageIndex - 1)?.part.orEmpty())
+            }
         }
 
         // 搜索框（圆角输入框 + 放大镜），8dp 网格 + 48dp 点击区
