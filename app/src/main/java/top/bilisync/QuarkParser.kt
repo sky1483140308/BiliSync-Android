@@ -519,4 +519,44 @@ object QuarkParser {
     }
 
     private fun exec(req: Request): String = execResp(req).body
+
+    /** 纯季/部目录：S01 / Season 02 / 第3季 / 第二部 —— 对搜片名没有帮助 */
+    private val seasonDirRx = Regex(
+        """^(?:(?:s|season)\.?\s*\d{1,2}(?:\s*(?:e|ep|episode)\s*\d{1,2})?|第\s*[0-9一二三四五六七八九十]+\s*[季部辑])$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * 片名上下文：Emby/Jellyfin 命名常是「片名 / S01 / S01E03 - 第 3 集 - 2160p.mkv」，
+     * 文件名里完全没有片名（清洗后只剩季集号），单靠文件名搜弹幕必然 0 结果。
+     * 从 startFid 沿父目录往上走最多 4 层，跳过季目录和「4K」这类无意义目录，
+     * 取第一个像片名的目录名（含 ≥2 连续汉字或 ≥2 字母）。对齐 PC QuarkShowContextAsync。
+     */
+    fun showContext(cookie: String, startFid: String): String {
+        val ck = cleanCookie(cookie)
+        if (ck.isEmpty()) return ""
+        var fid = startFid
+        for (depth in 0 until 5) {
+            if (fid.isEmpty() || fid == "0") break
+            val url = "$BASE/info?pr=ucpro&fr=pc&fid=$fid"
+            val req = Request.Builder()
+                .url(url).header("Cookie", ck).header("User-Agent", UA)
+                .header("Referer", REFERER).header("Origin", "https://pan.quark.cn")
+                .get().build()
+            val root = try {
+                gson.fromJson(exec(req), JsonObject::class.java) ?: break
+            } catch (e: Exception) { break }
+            val d = root.getAsJsonObject("data") ?: break
+            val name = d.get("file_name")?.asString.orEmpty().trim()
+            val up = d.get("pdir_fid")?.asString.orEmpty()
+            fid = up
+            // 第一层是视频文件本身，跳过；从父目录往上找
+            if (depth == 0) continue
+            if (name.isEmpty()) continue
+            if (seasonDirRx.matches(name)) continue
+            if (!Regex("""[\u4e00-\u9fff]{2}|[A-Za-z]{2}""").containsMatchIn(name)) continue
+            return name.trim('.', '_', ' ', '-')
+        }
+        return ""
+    }
 }

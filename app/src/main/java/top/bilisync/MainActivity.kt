@@ -220,6 +220,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppUi.applyTheme(this)
+        DanmakuManifest.loadInitial(this)
         applyHomeSystemUi()
         myName = currentNickname()
         // 处理上次未到期的房间销毁（5 分钟无人的空房间）
@@ -2649,8 +2650,52 @@ class MainActivity : Activity() {
             titleColor = Ios.BLUE,
             onClick = { showDanmakuSourceEditSheet(null) }), 12)
 
-        sheet.footer("自建源填御坂 / 弹弹play 兼容 API 地址，仅本机保存、按设备能力自动匹配；含 Token 的地址请勿公开分享。")
+        val upd = sheet.section("弹幕源清单热更新")
+        Ios.addRow(upd, Ios.row(this, "清单版本",
+            subtitle = "v${DanmakuManifest.version()}${if (DanmakuManifest.updated().isNotEmpty()) " · ${DanmakuManifest.updated()}" else " · 内置基线"}"), 12)
+        Ios.addRow(upd, Ios.row(this, "清单地址（可留空）",
+            subtitle = if (DanmakuManifest.remoteUrl(this).isEmpty()) "未设置 · 用内置在线清单" else "已设置 · 点按修改",
+            titleColor = Ios.BLUE,
+            onClick = { showManifestUrlSheet() }), 12)
+        Ios.addRow(upd, Ios.row(this, "立即检查清单更新",
+            titleColor = Ios.BLUE,
+            onClick = {
+                Thread {
+                    val ok = DanmakuManifest.refresh(this@MainActivity)
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity,
+                            if (ok) "已更新到 v${DanmakuManifest.version()}" else "当前已是最新 v${DanmakuManifest.version()}（网络不可达则用内置基线）",
+                            Toast.LENGTH_SHORT).show()
+                        showDanmakuSourcesSheet()
+                    }
+                }.start()
+            }), 12)
+
+        sheet.footer("自建源填御坂 / 弹弹play 兼容 API 地址，仅本机保存、按设备能力自动匹配；含 Token 的地址请勿公开分享。清单热更新只需改远端 JSON，接口失效无需重装。")
         sheet.onDismiss = { meScroll.removeAllViews(); meScroll.addView(buildMePage(), MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+        sheet.show()
+    }
+
+    /** 设置弹幕源清单热更新地址（Gitee 公开仓库 raw 链接） */
+    private fun showManifestUrlSheet() {
+        val sheet = IosSheet.create(this)
+        sheet.largeTitle("弹幕源清单地址", "留空默认用内置在线清单（自动热更新）；也可填自己的 Gitee/GitHub raw 地址覆盖。")
+        val card = sheet.section()
+        val et = Ios.field(this, "https://gitee.com/.../raw/main/danmaku-manifest.json",
+            DanmakuManifest.remoteUrl(this))
+        Ios.addRow(card, et, 0)
+        Ios.addRow(card, Ios.cardTextButton(this, "保存并检查更新") {
+            DanmakuManifest.setRemoteUrl(this@MainActivity, et.text.toString())
+            Thread {
+                val ok = DanmakuManifest.refresh(this@MainActivity)
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity,
+                        if (ok) "已更新到 v${DanmakuManifest.version()}" else "已保存，当前 v${DanmakuManifest.version()}",
+                        Toast.LENGTH_SHORT).show()
+                    showDanmakuSourcesSheet()
+                }
+            }.start()
+        }, 0)
         sheet.show()
     }
 

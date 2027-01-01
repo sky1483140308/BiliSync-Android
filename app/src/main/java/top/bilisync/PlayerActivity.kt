@@ -51,6 +51,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import java.net.URLEncoder
 import java.util.Locale
 import `is`.xyz.mpv.MPVLib
@@ -376,6 +378,7 @@ class PlayerActivity : Activity() {
     // SupervisorJob：单个协程失败不影响其余；onDestroy 统一 cancel，避免销毁后 IO 回到主线程继续
     // 操作已销毁的 mpvView / PlayBridge（JNI 崩溃风险 + 退房后污染新房间片源）
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var dmSearchSeq = 0
 
     private var res: BiliParser.Result? = null
     private var bvid = ""
@@ -4390,20 +4393,15 @@ class PlayerActivity : Activity() {
      */
     private fun showDanmakuSearchSheet(initialKeyword: String = "") {
         val p = danmakuFloatPanel()
-
         val r = res
         val suggested = initialKeyword.ifBlank {
             val t = r?.title.orEmpty().trim()
-            if (r?.isQuark == true) {
-                // 夸克网盘：搜索弹幕默认填文件名（去扩展名，保留集号/原始标题），方便识别和手动改词
-                val name = t.substringAfterLast('/').substringAfterLast('\\')
-                val stem = name.replace(Regex("\\.[A-Za-z0-9]{2,4}$"), "").trim()
-                if (stem.length >= 2) stem else name.ifBlank { DanmakuMatch.cleanKeyword(t) }
-            } else {
-                val cleaned = DanmakuMatch.cleanKeyword(t)
-                if (cleaned.length >= 2) cleaned else DanmakuMatch.cleanKeyword(r?.pages?.getOrNull(pageIndex - 1)?.part.orEmpty())
-            }
+            val cleaned = DanmakuMatch.cleanKeyword(t)
+            if (cleaned.length >= 2) cleaned
+            else DanmakuMatch.cleanKeyword(r?.pages?.getOrNull(pageIndex - 1)?.part.orEmpty())
         }
+        // 文件名 S01E01 的 E 集号（供选集页自动定位）
+        val targetEp = DanmakuMatch.extractEpisodeNo(r?.title.orEmpty()) ?: -1
 
         // 搜索框（圆角输入框 + 放大镜），8dp 网格 + 48dp 点击区
         val searchCard = LinearLayout(this).apply {
@@ -4421,7 +4419,7 @@ class PlayerActivity : Activity() {
             setText(suggested)
             setTextColor(Ios.LABEL)
             setHintTextColor(Ios.TERTIARY)
-            hint = "输入片名搜索弹幕"
+            hint = "输入片名融合搜索弹幕"
             textSize = Ios.Type.BODY
             background = null
             isSingleLine = true
@@ -4438,9 +4436,9 @@ class PlayerActivity : Activity() {
         searchCard.addView(et)
         searchCard.addView(btnGo)
 
-        // 弹幕源标签 pills（DanDanPlay / 御坂弹幕 / B站搜索 等按本机配置动态）
+        // 源筛选 pills：「全部（融合）」+ 各启用源，默认全部融合搜；选中某源则只看该源
         val sources = DanmakuMatch.enabledSources(this)
-        var selected: DanmakuMatch.Source? = sources.firstOrNull()
+        var selectedId: String? = null // null = 融合搜索全部
         val pillRow = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
@@ -4452,7 +4450,6 @@ class PlayerActivity : Activity() {
             setPadding(dp(Ios.Grid.PAD_X), 0, dp(Ios.Grid.PAD_X), 0)
         }
         pillRow.addView(pillWrap)
-
         val resultHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -4466,36 +4463,52 @@ class PlayerActivity : Activity() {
             body.addView(resultHost)
         }
 
-        fun redrawPills() {
-            pillWrap.removeAllViews()
-            sources.forEach { s ->
-                pillWrap.addView(p.pill(s.name, selected?.id == s.id) {
-                    selected = s
-                    redrawPills()
-                    doDanmakuSearch(et.text.toString().trim(), s, resultHost)
-                })
-            }
-        }
         fun runSearch() {
             val kw = et.text.toString().trim()
-            val s = selected ?: return
             if (kw.isEmpty()) { toast("请输入片名"); return }
-            doDanmakuSearch(kw, s, resultHost)
+            val only = sources.firstOrNull { it.id == selectedId }
+            doDanmakuFusedSearch(kw, sources, only, targetEp, resultHost)
+        }
+        fun redrawPills() {
+            pillWrap.removeAllViews()
+            pillWrap.addView(p.pill("全部", selectedId == null) {
+                selectedId = null; redrawPills(); runSearch()
+            })
+            sources.forEach { s ->
+                pillWrap.addView(p.pill(s.name, selectedId == s.id) {
+                    selectedId = s.id; redrawPills(); runSearch()
+                })
+            }
         }
         btnGo.setOnClickListener { runSearch() }
         et.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH) { runSearch(); true } else false
         }
         redrawPills()
-        if (suggested.length >= 2) {
-            et.post { doDanmakuSearch(suggested, selected ?: return@post, resultHost) }
+        if (suggested.length >= 2) et.post { runSearch() }
+        // 夸克 Emby 命名里片名常在上层目录、文件名只有 S01E101：后台沿目录链取真片名回填并重搜
+        if (initialKeyword.isBlank() && r?.isQuark == true && !r.sourceFid.isNullOrEmpty()) {
+            val ck = r.httpCookie.ifEmpty { LocalStore.quarkCookie(this@PlayerActivity) }
+            val fid = r.sourceFid
+            uiScope.launch {
+                val contextName = withContext(Dispatchers.IO) {
+                    try { DanmakuMatch.cleanKeyword(QuarkParser.showContext(ck, fid)) } catch (_: Exception) { "" }
+                }
+                if (contextName.length < 2) return@launch
+                if (et.text.toString().trim() != suggested) return@launch // 用户已手动改词，不覆盖
+                if (contextName == suggested) return@launch
+                et.setText(contextName)
+                runSearch()
+            }
         }
     }
 
-    /** 执行搜索并把作品结果卡片渲染到 host */
-    private fun doDanmakuSearch(
+    /** 融合搜索：并行搜全部启用源，每条右对齐标来源，精确命中优先 + 正片源优先 + UGC 降权；可按源筛选 */
+    private fun doDanmakuFusedSearch(
         keyword: String,
-        source: DanmakuMatch.Source,
+        sources: List<DanmakuMatch.Source>,
+        only: DanmakuMatch.Source?,
+        targetEp: Int,
         host: LinearLayout
     ) {
         host.removeAllViews()
@@ -4507,14 +4520,41 @@ class PlayerActivity : Activity() {
                 isIndeterminate = true
                 layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(8) }
             })
-            addView(Ios.tv(this@PlayerActivity, "搜索中…", Ios.Type.SUB, IosFloatPanel.SUB))
+            addView(Ios.tv(this@PlayerActivity, "正在融合搜索…", Ios.Type.SUB, IosFloatPanel.SUB))
         })
+        val query = DanmakuMatch.cleanKeyword(keyword).ifEmpty { keyword }
+        val active = if (only != null) listOf(only) else sources
+        val seq = ++dmSearchSeq
         uiScope.launch {
-            val hits = withContext(Dispatchers.IO) { DanmakuMatch.search(this@PlayerActivity, source, keyword) }
+            val pairs = withContext(Dispatchers.IO) {
+                active.map { s ->
+                    async { try { s to DanmakuMatch.search(this@PlayerActivity, s, query) } catch (_: Exception) { s to emptyList() } }
+                }.awaitAll()
+            }
+            if (seq != dmSearchSeq) return@launch
             host.removeAllViews()
             val p = danmakuFloatPanel()
-            if (hits.isEmpty()) {
-                host.addView(Ios.tv(this@PlayerActivity, "未找到匹配 · 请修改上方关键词或切换弹幕源重试",
+            val ugc = DanmakuManifest.isClipOrUgc(query)
+            fun score(e: DanmakuMatch.SearchHit): Int {
+                val t = e.title
+                var sc = 0
+                if (t.equals(query, ignoreCase = true)) sc += 100
+                else if (t.contains(query, ignoreCase = true)) sc += 60
+                else sc += (DanmakuMatch.similarity(t, query) * 50).toInt()
+                // 正片源优先：御坂/B站番剧/爱腾人人 > 普通 UP 投稿
+                when (e.kind) {
+                    "custom", "bili_season", "iqiyi", "tencent", "youku", "renren" -> sc += 20
+                }
+                if (DanmakuManifest.isClipOrUgc(t)) sc -= 80
+                if (ugc) sc -= 10
+                return sc
+            }
+            val merged = pairs.flatMap { (s, hits) -> hits.map { it to s } }
+                .distinctBy { (h, _) -> h.sourceId + "|" + h.animeId + "|" + h.title }
+                .sortedByDescending { (h, _) -> score(h) }
+                .take(30)
+            if (merged.isEmpty()) {
+                host.addView(Ios.tv(this@PlayerActivity, "未找到匹配 · 请修改关键词或切换弹幕源重试",
                     Ios.Type.SUB, IosFloatPanel.SUB).apply {
                     setPadding(dp(Ios.Grid.PAD_X), dp(16), dp(Ios.Grid.PAD_X), dp(16))
                 })
@@ -4522,9 +4562,15 @@ class PlayerActivity : Activity() {
                 return@launch
             }
             val card = p.card()
-            hits.forEach { hit ->
-                p.addRow(card, p.row(hit.title, subtitle = hit.subtitle, chevron = true) {
-                    showDanmakuEpisodesSheet(source, hit)
+            merged.forEach { (hit, src) ->
+                val srcTag = when (hit.sourceId) {
+                    "misaka", "dandanplay" -> "御坂弹幕服务"
+                    "bili" -> "BiliBili"
+                    else -> hit.sourceName
+                }
+                val sub = listOfNotNull(srcTag, hit.subtitle.takeIf { it.isNotBlank() && !it.contains(srcTag) }).joinToString(" · ")
+                p.addRow(card, p.row(hit.title, subtitle = sub, chevron = true) {
+                    showDanmakuEpisodesSheet(src, hit, targetEp)
                 })
             }
             host.addView(card)
@@ -4536,7 +4582,7 @@ class PlayerActivity : Activity() {
      * 具体剧集（参考图三）：搜索框 + 源标签 + 返回行「← 作品」+ 分集卡片列表。
      * 与搜索弹幕共用同一个右侧悬浮框，点下一级旧页立即退出。
      */
-    private fun showDanmakuEpisodesSheet(source: DanmakuMatch.Source, hit: DanmakuMatch.SearchHit) {
+    private fun showDanmakuEpisodesSheet(source: DanmakuMatch.Source, hit: DanmakuMatch.SearchHit, targetEp: Int = -1) {
         val p = danmakuFloatPanel()
 
         val searchCard = LinearLayout(this).apply {
@@ -5544,7 +5590,17 @@ class PlayerActivity : Activity() {
         uiScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    DanmakuMatch.autoMatch(this@PlayerActivity, title, pagePart, pg, duration)
+                    // 夸克片源：与手动搜索页一致，沿父目录链找真片名当搜索词，避免 title 是
+                    // 「夸克视频」/季目录/带噪声文件名时搜不出作品（缓存 key 仍用原 title）
+                    var keywordOverride: String? = null
+                    if (r.isQuark && !r.sourceFid.isNullOrEmpty()) {
+                        val ck = r.httpCookie.ifEmpty { LocalStore.quarkCookie(this@PlayerActivity) }
+                        val ctx = try {
+                            DanmakuMatch.cleanKeyword(QuarkParser.showContext(ck, r.sourceFid))
+                        } catch (_: Exception) { "" }
+                        if (ctx.length >= 2) keywordOverride = ctx
+                    }
+                    DanmakuMatch.autoMatch(this@PlayerActivity, title, pagePart, pg, duration, keywordOverride)
                 }
                 if (danmakuMatchKey != key) return@launch
                 if (result != null) {

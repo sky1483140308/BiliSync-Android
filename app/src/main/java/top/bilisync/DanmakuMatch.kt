@@ -1,6 +1,7 @@
 package top.bilisync.clean
 
 import android.content.Context
+import android.util.Base64
 import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
@@ -16,6 +17,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.Inflater
+import kotlin.math.ceil
 
 /**
  * 夸克影视弹幕匹配：统一封装「弹弹play / 御坂自建源」与「B站登录搜索」两类源，
@@ -31,8 +33,8 @@ object DanmakuMatch {
     /** 统一弹幕源 */
     data class Source(val id: String, val name: String, val url: String = "") {
         val isBili: Boolean get() = id == "bili"
-        /** 内置兜底源：爱奇艺 / 腾讯视频 / 人人，仅在第一级（B站+自建）无结果时启用 */
-        val isBuiltin: Boolean get() = id == "iqiyi" || id == "tencent" || id == "renren"
+        /** 内置兜底源：爱奇艺 / 腾讯视频 / 优酷 / 人人，仅在第一级（B站+自建）无结果时启用 */
+        val isBuiltin: Boolean get() = id == "iqiyi" || id == "tencent" || id == "youku" || id == "renren"
     }
 
     /** 统一作品结果 */
@@ -84,6 +86,7 @@ object DanmakuMatch {
     private val BUILTIN_SOURCES = listOf(
         Source("iqiyi", "爱奇艺"),
         Source("tencent", "腾讯视频"),
+        Source("youku", "优酷"),
         Source("renren", "人人")
     )
 
@@ -518,6 +521,7 @@ object DanmakuMatch {
     private fun searchBuiltin(source: Source, keyword: String): List<SearchHit> = when (source.id) {
         "iqiyi" -> searchIqiyi(keyword)
         "tencent" -> searchTencent(keyword)
+        "youku" -> searchYouku(keyword)
         "renren" -> searchRenren(keyword)
         else -> emptyList()
     }
@@ -525,6 +529,7 @@ object DanmakuMatch {
     private fun episodesBuiltin(source: Source, hit: SearchHit): List<EpisodeHit> = when (source.id) {
         "iqiyi" -> episodesIqiyi(hit)
         "tencent" -> episodesTencent(hit)
+        "youku" -> episodesYouku(hit)
         "renren" -> episodesRenren(hit)
         else -> emptyList()
     }
@@ -532,6 +537,7 @@ object DanmakuMatch {
     private fun commentsBuiltin(source: Source, ep: EpisodeHit): List<BiliDanmaku.Item> = when (source.id) {
         "iqiyi" -> commentsIqiyi(ep.episodeId)
         "tencent" -> commentsTencent(ep.episodeId)
+        "youku" -> commentsYouku(ep.episodeId)
         "renren" -> commentsRenren(ep.episodeId)
         else -> emptyList()
     }
@@ -578,7 +584,7 @@ object DanmakuMatch {
 
     private fun searchIqiyi(keyword: String): List<SearchHit> {
         val root = parseJson(rawText(
-            "https://search.video.iqiyi.com/o?if=html5&key=${enc(keyword)}&pageNum=1&pageSize=10",
+            DanmakuManifest.iqiyiSearchUrl(keyword),
             headers = mapOf("User-Agent" to CHROME_UA)
         )) ?: return emptyList()
         val docs = root.getAsJsonObject("data")?.getAsJsonArray("docinfos") ?: return emptyList()
@@ -589,14 +595,21 @@ object DanmakuMatch {
             val id = str(doc, "albumId")
             val title = str(doc, "albumTitle")
             if (id.isEmpty() || title.isEmpty()) continue
-            out.add(SearchHit("iqiyi", "爱奇艺", id, title, "爱奇艺 · 影视", "iqiyi"))
+            // 只留剧集/影视正片专辑：videoDocType 与 source_type 由清单可配，channel 白名单 + UGC 标题过滤
+            if (str(doc, "videoDocType") != DanmakuManifest.iqiyiValidDocType() ||
+                str(doc, "source_type") == DanmakuManifest.iqiyiUgcSourceType()) continue
+            val channel = str(doc, "channel").split(',')[0].trim()
+            if (channel !in DanmakuManifest.iqiyiValidChannels()) continue
+            if (!str(doc, "itemTotalNumber").toIntOrNull().let { it != null && it >= 1 }) continue
+            if (DanmakuManifest.isClipOrUgc(title)) continue
+            out.add(SearchHit("iqiyi", "爱奇艺", id, title, "爱奇艺 · $channel", "iqiyi"))
         }
         return out
     }
 
     private fun episodesIqiyi(hit: SearchHit): List<EpisodeHit> {
         val root = parseJson(rawText(
-            "https://pcw-api.iqiyi.com/albums/album/avlistinfo?aid=${enc(hit.animeId)}&page=1&size=100",
+            DanmakuManifest.iqiyiEpisodesUrl(hit.animeId),
             headers = mapOf("User-Agent" to CHROME_UA)
         )) ?: return emptyList()
         val eps = root.getAsJsonObject("data")?.getAsJsonArray("epsodelist") ?: return emptyList()
@@ -620,8 +633,8 @@ object DanmakuMatch {
         val headers = mapOf("User-Agent" to CHROME_UA, "Referer" to "https://www.iqiyi.com/")
         val out = ArrayList<BiliDanmaku.Item>()
         // 每个 _300_{page}.z 约 5 分钟，最多拉 45 片（约 3.75 小时），空片即停
-        for (page in 1..45) {
-            val bytes = rawBytes("https://cmts.iqiyi.com/bullet/$a/$b/${tvid}_300_$page.z", headers)
+        for (page in 1..DanmakuManifest.iqiyiMaxPages()) {
+            val bytes = rawBytes(DanmakuManifest.iqiyiCommentsUrl(a, b, tvid, page), headers)
                 ?: break
             val xml = inflate(bytes)
             if (!xml.contains("<bulletInfo>")) break
@@ -668,9 +681,9 @@ object DanmakuMatch {
     )
 
     private fun searchTencent(keyword: String): List<SearchHit> {
-        val body = """{"version":"25071701","clientType":1,"filterValue":"","uuid":"0379274D-05A0-4EB6-A89C-878C9A460426","query":"${jsonEscape(keyword)}","retry":0,"pagenum":0,"isPrefetch":true,"pagesize":30,"queryFrom":0,"searchDatakey":"","transInfo":"","isneedQc":true,"preQid":"","adClientInfo":"","extraInfo":{"multi_terminal_pc":"1","themeType":"1","sugRelatedIds":"{}","appVersion":""}}"""
+        val body = """{"version":"${DanmakuManifest.tencentSearchVersion()}","clientType":1,"filterValue":"","uuid":"0379274D-05A0-4EB6-A89C-878C9A460426","query":"${jsonEscape(keyword)}","retry":0,"pagenum":0,"isPrefetch":true,"pagesize":30,"queryFrom":0,"searchDatakey":"","transInfo":"","isneedQc":true,"preQid":"","adClientInfo":"","extraInfo":{"multi_terminal_pc":"1","themeType":"1","sugRelatedIds":"{}","appVersion":""}}"""
         val root = parseJson(rawText(
-            "https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2",
+            DanmakuManifest.tencentSearchUrl(),
             method = "POST", body = body, headers = tencentHeaders()
         )) ?: return emptyList()
         val data = root.getAsJsonObject("data") ?: return emptyList()
@@ -694,9 +707,10 @@ object DanmakuMatch {
             if (cid.isEmpty() || title.isEmpty()) continue
             // 只收腾讯自有版权（playSites 含 qq 或 episodeSites 非空），过滤外站聚合/预告
             val sites = vi.getAsJsonArray("playSites")
-            val hasQq = sites?.any { it.isJsonObject && str(it.asJsonObject, "enName") == "qq" } == true
+            val hasQq = sites?.any { it.isJsonObject && str(it.asJsonObject, "enName") == DanmakuManifest.tencentValidPlaySite() } == true
             val eps = vi.getAsJsonArray("episodeSites")
             if (!hasQq && (eps == null || eps.size() == 0)) continue
+            if (DanmakuManifest.isClipOrUgc(title)) continue
             val typeName = str(vi, "typeName").ifEmpty { "腾讯视频" }
             val year = str(vi, "year")
             val sub = buildString {
@@ -711,7 +725,7 @@ object DanmakuMatch {
     private fun episodesTencent(hit: SearchHit): List<EpisodeHit> {
         val body = """{"has_cache":1,"pageParams":{"cid":"${jsonEscape(hit.animeId)}","lid":"0","vid":"","req_from":"web_mobile","page_type":"detail_operation","page_id":"vsite_episode_list","id_type":"1","page_size":"100","page_context":""}}"""
         val root = parseJson(rawText(
-            "https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vversion_name=8.2.96&vversion_platform=2",
+            DanmakuManifest.tencentEpisodesUrl(),
             method = "POST", body = body, headers = tencentHeaders()
         )) ?: return emptyList()
         val mld = root.getAsJsonObject("data")?.getAsJsonArray("module_list_datas") ?: return emptyList()
@@ -734,7 +748,7 @@ object DanmakuMatch {
 
     private fun commentsTencent(vid: String): List<BiliDanmaku.Item> {
         val h = mapOf("User-Agent" to CHROME_UA, "Origin" to "https://v.qq.com", "Referer" to "https://v.qq.com/")
-        val base = parseJson(rawText("https://dm.video.qq.com/barrage/base/$vid", headers = h)) ?: return emptyList()
+        val base = parseJson(rawText("${DanmakuManifest.tencentCommentBase()}/base/$vid", headers = h)) ?: return emptyList()
         val idx = base.getAsJsonObject("segment_index") ?: return emptyList()
         val names = ArrayList<String>()
         for (el in idx.entrySet()) {
@@ -750,7 +764,7 @@ object DanmakuMatch {
         try {
             val futures = names.take(120).map { seg ->
                 pool.submit(Callable {
-                    val root = parseJson(rawText("https://dm.video.qq.com/barrage/segment/$vid/$seg", headers = h))
+                    val root = parseJson(rawText("${DanmakuManifest.tencentCommentBase()}/segment/$vid/$seg", headers = h))
                         ?: return@Callable emptyList<BiliDanmaku.Item>()
                     val list = root.getAsJsonArray("barrage_list") ?: return@Callable emptyList<BiliDanmaku.Item>()
                     val items = ArrayList<BiliDanmaku.Item>()
@@ -784,11 +798,9 @@ object DanmakuMatch {
 
     // ---------- 人人 ----------
 
-    private const val RR_SALT = "cf65GPholnICgyw1xbrpA79XVkizOdMq"
-
-    private fun rrHeaders(path: String, params: Map<String, String>, ts: Long): Map<String, String> {
+        private fun rrHeaders(path: String, params: Map<String, String>, ts: Long): Map<String, String> {
         val kv = params.toSortedMap().entries.joinToString("") { "${it.key}${it.value}" }
-        val sign = md5("$path" + "t$ts" + kv + RR_SALT)
+        val sign = md5("$path" + "t$ts" + kv + DanmakuManifest.renrenSalt())
         return mapOf(
             "User-Agent" to "okhttp/3.12.13",
             "clientVersion" to "1.2.2",
@@ -811,7 +823,7 @@ object DanmakuMatch {
         val ts = System.currentTimeMillis()
         val path = "/qwtv/search"
         val q = params.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }
-        val root = parseJson(rawText("https://api.gorafie.com$path?$q", headers = rrHeaders(path, params, ts)))
+        val root = parseJson(rawText("${DanmakuManifest.renrenApiBase()}$path?$q", headers = rrHeaders(path, params, ts)))
             ?: return emptyList()
         val arr = root.getAsJsonArray("data") ?: return emptyList()
         val out = ArrayList<SearchHit>()
@@ -822,6 +834,7 @@ object DanmakuMatch {
             val title = str(o, "title")
             if (id.isEmpty() || title.isEmpty()) continue
             val classify = str(o, "classify").ifEmpty { "人人" }
+            if (classify !in DanmakuManifest.renrenValidClassify() || DanmakuManifest.isClipOrUgc(title)) continue
             val year = str(o, "year")
             val sub = buildString {
                 append("人人 · $classify")
@@ -838,7 +851,7 @@ object DanmakuMatch {
         val ts = System.currentTimeMillis()
         val path = "/qwtv/drama/details"
         val q = params.entries.joinToString("&") { "${enc(it.key)}=${enc(it.value)}" }
-        val root = parseJson(rawText("https://api.gorafie.com$path?$q", headers = rrHeaders(path, params, ts)))
+        val root = parseJson(rawText("${DanmakuManifest.renrenApiBase()}$path?$q", headers = rrHeaders(path, params, ts)))
             ?: return emptyList()
         val eps = root.getAsJsonObject("data")?.getAsJsonArray("episodeList") ?: return emptyList()
         val out = ArrayList<EpisodeHit>()
@@ -859,8 +872,8 @@ object DanmakuMatch {
         val path = "/v1/produce/danmu/EPISODE/$sid"
         val h = rrHeaders(path, emptyMap(), ts).toMutableMap()
         // 弹幕正文 sign 只含 path + t + salt，不含参数
-        h["sign"] = md5("$path" + "t$ts" + RR_SALT)
-        val arr = parseArr(rawText("https://static-dm.qwdjapp.com$path", headers = h)) ?: return emptyList()
+        h["sign"] = md5("$path" + "t$ts" + DanmakuManifest.renrenSalt())
+        val arr = parseArr(rawText("${DanmakuManifest.renrenDmBase()}$path", headers = h)) ?: return emptyList()
         val out = ArrayList<BiliDanmaku.Item>()
         for (el in arr) {
             if (!el.isJsonObject) continue
@@ -879,6 +892,150 @@ object DanmakuMatch {
         return out
     }
 
+    // ---------- 优酷 ----------
+
+    private const val YOUKU_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36"
+
+    private fun searchYouku(keyword: String): List<SearchHit> {
+        val root = parseJson(rawText(DanmakuManifest.youkuSearchUrl(keyword, 1),
+            headers = mapOf("User-Agent" to YOUKU_UA, "Referer" to "https://www.youku.com/"))) ?: return emptyList()
+        val comps = root.getAsJsonArray("pageComponentList") ?: return emptyList()
+        val out = ArrayList<SearchHit>()
+        for (el in comps) {
+            if (!el.isJsonObject) continue
+            val cd = el.asJsonObject.getAsJsonObject("commonData") ?: continue
+            val isYouku = runCatching { cd.get("isYouku").asInt }.getOrDefault(0)
+            val hasYouku = runCatching { cd.get("hasYouku").asInt }.getOrDefault(0)
+            if (isYouku != 1 && hasYouku != 1) continue
+            val sid = str(cd, "showId")
+            val td = cd.getAsJsonObject("titleDTO") ?: continue
+            val title = stripEm(str(td, "displayName"))
+            if (sid.isEmpty() || title.isEmpty()) continue
+            if (DanmakuManifest.youkuSkipTitleMarks().any { title.contains(it) }) continue
+            if (DanmakuManifest.isClipOrUgc(title)) continue
+            val feature = str(cd, "feature")
+            val sub = if (feature.isEmpty()) "优酷" else "优酷 · $feature"
+            out.add(SearchHit("youku", "优酷", sid, title, sub, "youku"))
+        }
+        return out.take(20)
+    }
+
+    private fun episodesYouku(hit: SearchHit): List<EpisodeHit> {
+        val out = ArrayList<EpisodeHit>()
+        val pageSize = 100
+        var total = 0
+        for (page in 1..10) {
+            val root = parseJson(rawText(DanmakuManifest.youkuEpisodesUrl(hit.animeId, page, pageSize),
+                headers = mapOf("User-Agent" to YOUKU_UA))) ?: break
+            val vids = root.getAsJsonArray("videos") ?: break
+            if (page == 1) total = str(root, "total").toIntOrNull() ?: vids.size()
+            for (el in vids) {
+                if (!el.isJsonObject) continue
+                val o = el.asJsonObject
+                val vid = str(o, "id")
+                if (vid.isEmpty()) continue
+                val seq = str(o, "seq").toIntOrNull() ?: (out.size + 1)
+                val title = str(o, "title").ifEmpty { "第${seq}集" }
+                out.add(EpisodeHit(vid, title, seq))
+            }
+            if (out.size >= total || vids.size() == 0) break
+        }
+        return out
+    }
+
+    /** 优酷 MTOP 签名 token 由弱校验接口下发（_m_h5_tk / _m_h5_tk_enc） */
+    private fun youkuToken(): Pair<String, String>? = try {
+        val req = Request.Builder().url(DanmakuManifest.youkuTokenUrl())
+            .header("User-Agent", YOUKU_UA).build()
+        fastClient.newCall(req).execute().use { resp ->
+            var tk = ""
+            var tkEnc = ""
+            for (c in resp.headers("Set-Cookie")) {
+                Regex("_m_h5_tk=([^;\\s]+)").find(c)?.let { tk = it.groupValues[1] }
+                Regex("_m_h5_tk_enc=([^;\\s]+)").find(c)?.let { tkEnc = it.groupValues[1] }
+            }
+            if (tk.isNotEmpty() && tkEnc.isNotEmpty()) tk to tkEnc else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun commentsYouku(vid: String): List<BiliDanmaku.Item> {
+        if (vid.isEmpty()) return emptyList()
+        val info = parseJson(rawText(DanmakuManifest.youkuVideoInfoUrl(vid),
+            headers = mapOf("User-Agent" to YOUKU_UA))) ?: return emptyList()
+        val dur = str(info, "duration").toDoubleOrNull() ?: 0.0
+        if (dur <= 0.0) return emptyList()
+        val (tk, tkEnc) = youkuToken() ?: return emptyList()
+        // cna 仅作客户端标识，本地随机 24 位即可
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val cna = buildString { repeat(24) { append(alphabet.random()) } }
+        val mats = minOf(DanmakuManifest.youkuMaxMats(), ceil(dur / 60.0).toInt())
+        if (mats <= 0) return emptyList()
+        val out = ArrayList<BiliDanmaku.Item>()
+        val lock = Any()
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            for (mat in 0 until mats) {
+                pool.execute {
+                    try {
+                        val items = youkuFetchMat(vid, mat, cna, tk, tkEnc)
+                        if (items.isNotEmpty()) synchronized(lock) { out.addAll(items) }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            pool.shutdown()
+            pool.awaitTermination(25, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            pool.shutdownNow()
+        }
+        out.sortBy { it.timeMs }
+        return out
+    }
+
+    private fun youkuFetchMat(vid: String, mat: Int, cna: String, tk: String, tkEnc: String): List<BiliDanmaku.Item> {
+        val now = System.currentTimeMillis()
+        val json = "{\"ctime\":$now,\"ctype\":${DanmakuManifest.youkuCtype()},\"cver\":\"${DanmakuManifest.youkuCver()}\",\"guid\":\"$cna\",\"mat\":$mat,\"mcount\":1,\"pid\":0,\"sver\":\"3.1.0\",\"type\":1,\"vid\":\"$vid\"}"
+        val b64 = Base64.encodeToString(json.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val msgSign = md5(b64 + DanmakuManifest.youkuSalt())
+        val data = json.dropLast(1) + ",\"msg\":\"$b64\",\"sign\":\"$msgSign\"}"
+        val t = System.currentTimeMillis()
+        val sign = md5(tk.take(32) + "&" + t + "&" + DanmakuManifest.youkuAppKey() + "&" + data)
+        val q = "jsv=${DanmakuManifest.youkuJsv()}&appKey=${DanmakuManifest.youkuAppKey()}&t=$t&sign=$sign&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&timeout=20000&jsonpIncPrefix=utility"
+        val body = "data=" + URLEncoder.encode(data, "UTF-8")
+        val req = Request.Builder().url(DanmakuManifest.youkuCommentsUrl() + "?" + q)
+            .header("User-Agent", YOUKU_UA)
+            .header("Referer", "https://v.youku.com")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .header("Cookie", "_m_h5_tk=$tk; _m_h5_tk_enc=$tkEnc;")
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        val text = fastClient.newCall(req).execute().use { resp -> resp.body?.string() } ?: return emptyList()
+        val outer = parseJson(text) ?: return emptyList()
+        val innerText = outer.getAsJsonObject("data")?.get("result")?.asString ?: return emptyList()
+        val inner = parseJson(innerText) ?: return emptyList()
+        val list = inner.getAsJsonObject("data")?.getAsJsonArray("result") ?: return emptyList()
+        val out = ArrayList<BiliDanmaku.Item>()
+        for (el in list) {
+            if (!el.isJsonObject) continue
+            val o = el.asJsonObject
+            val content = str(o, "content").trim()
+            if (content.isEmpty()) continue
+            val ms = str(o, "playat").toLongOrNull() ?: 0L
+            var color = 0xFFFFFF
+            var mode = 1
+            val prop = parseJson(str(o, "propertis"))
+            if (prop != null) {
+                runCatching { prop.get("color").asInt }.getOrNull()?.let { color = it and 0xFFFFFF }
+                val pos = runCatching { prop.get("pos").asInt }.getOrDefault(0)
+                if (pos == 1) mode = 5 else if (pos == 2) mode = 4
+            }
+            out.add(BiliDanmaku.Item(ms, mode, 0xFF000000.toInt() or (color and 0xFFFFFF), 25, content))
+        }
+        return out
+    }
+
     // ==================== 自动匹配 + 择优 ====================
 
     /**
@@ -893,12 +1050,16 @@ object DanmakuMatch {
         title: String,
         pagePart: String,
         pageIndex: Int,
-        durationSec: Int
+        durationSec: Int,
+        keywordOverride: String? = null
     ): AutoResult? {
         val keyTitle = title.ifBlank { pagePart }
-        val keyword = cleanKeyword(if (keyTitle.length >= 2) keyTitle else pagePart)
+        // keywordOverride：夸克片源沿目录链找到的真片名（与手动搜索页一致），避免 title 是
+        // 「夸克视频」/季目录/带噪声文件名时搜不出作品；缓存 key 仍用原 title，不打架
+        val keyword = cleanKeyword(keywordOverride ?: if (keyTitle.length >= 2) keyTitle else pagePart)
         if (keyword.length < 2) return null
         val epNo = extractEpisodeNo(pagePart) ?: extractEpisodeNo(keyTitle) ?: pageIndex
+        val seasonNo = extractSeasonNo(pagePart).let { if (it > 0) it else extractSeasonNo(keyTitle) }
         val sources = enabledSources(c)
         if (sources.isEmpty()) return null
 
@@ -922,7 +1083,7 @@ object DanmakuMatch {
         val tier1 = sources.filter { !it.isBuiltin }
         val t1 = ArrayList<AutoResult>()
         for (src in tier1) {
-            matchOne(c, src, keyword, epNo, durationSec)?.let { t1.add(it) }
+            matchOne(c, src, keyword, epNo, seasonNo, durationSec)?.let { t1.add(it) }
         }
         if (t1.isNotEmpty()) {
             val bili = t1.firstOrNull { it.state.sourceId == "bili" }
@@ -942,7 +1103,7 @@ object DanmakuMatch {
         val pool = Executors.newFixedThreadPool(tier2.size.coerceAtMost(3))
         try {
             val futures = tier2.map { src ->
-                pool.submit(Callable { matchOne(c, src, keyword, epNo, durationSec) })
+                pool.submit(Callable { matchOne(c, src, keyword, epNo, seasonNo, durationSec) })
             }
             val t2 = ArrayList<AutoResult>()
             for (f in futures) {
@@ -967,13 +1128,23 @@ object DanmakuMatch {
         src: Source,
         keyword: String,
         epNo: Int,
+        seasonNo: Int,
         durationSec: Int
     ): AutoResult? {
         val hits = search(c, src, keyword)
         if (hits.isEmpty()) return null
-        val bestHit = hits.maxByOrNull { similarity(keyword, it.title) } ?: return null
+        // 季号加权：Emby 命名 S02E05 时，同季作品 +0.35、明确错季 -0.35、标题无季号不惩罚
+        val bestHit = hits.maxByOrNull { h ->
+            val hs = extractSeasonNo(h.title)
+            val bonus = if (seasonNo > 0) when {
+                hs == seasonNo -> 0.35
+                hs > 0 -> -0.35
+                else -> 0.0
+            } else 0.0
+            similarity(keyword, h.title) + bonus
+        } ?: return null
         val sim = similarity(keyword, bestHit.title)
-        if (sim < 0.32) return null // 校验：片名都不像，直接淘汰
+        if (sim < 0.26) return null // 校验：片名都不像，直接淘汰
         val eps = episodes(c, src, bestHit)
         if (eps.isEmpty()) return null
         // 集号对齐：优先按提取到的集号，其次按 index，最后回退第一集（仅单集时）
@@ -998,22 +1169,44 @@ object DanmakuMatch {
     // ==================== 工具 ====================
 
     private val noiseTokens = listOf(
-        "1080p", "720p", "2160p", "4k", "WEB-DL", "WEBRip", "BluRay", "BDRip", "H.264", "H.265",
-        "x264", "x265", "HEVC", "AVC", "AAC", "FLAC", "DTS", "10bit", "8bit", "HDR", "DV",
-        "CHS", "CHT", "GB", "BIG5", "国配", "中字", "双语", "无水印", "高清", "超清", "全集"
+        "2160p", "1440p", "1080p", "720p", "480p", "360p", "4k", "2k", "8k",
+        "60fps", "50fps", "30fps", "24fps", "fps",
+        "WEB-DL", "WEBRip", "BluRay", "BDRip", "BDRemux", "REMUX", "HDTV", "H.264", "H.265", "H264", "H265",
+        "x264", "x265", "HEVC", "AVC", "AAC", "FLAC", "DTS-HD.MA.5.1", "DTS-HD", "DTS", "TrueHD", "Atmos",
+        "10bit", "8bit", "HDR10+", "HDR10", "HDR", "DV", "Dolby", "杜比视界", "杜比", "臻彩",
+        "CHS", "CHT", "GB", "BIG5", "国配", "国语", "粤语", "国粤", "中字", "简繁", "双语",
+        "无水印", "无修", "未删减", "高清", "超清", "全高清", "全集", "全季", "完结", "独播", "会员"
     )
 
-    /** 清洗文件名，提取用于搜索的片名（不含扩展名、分辨率、字幕组、集号） */
+    /** 清洗文件名，提取用于搜索的纯文字片名（不含扩展名、分辨率、年份、时长、帧率、画质、字幕组、集号） */
     fun cleanKeyword(raw: String): String {
         var s = raw.substringAfterLast('/').substringAfterLast('\\')
         s = s.replace(Regex("\\.[A-Za-z0-9]{2,4}$"), "")
         s = s.replace(Regex("\\[[^\\]]*\\]"), " ")
+        s = s.replace(Regex("【[^】]*】|\\([^)]{0,40}\\)"), " ")
+        s = s.replace(Regex("(?i)(?<!\\d)\\d{1,2}:\\d{2}(?::\\d{2})?(?!\\d)"), " ")
         s = s.replace(Regex("(?i)[Ss]\\d{1,2}[Ee]\\d{1,3}"), " ")
         s = s.replace(Regex("第\\s*\\d+\\s*[集话回期]"), " ")
         s = s.replace(Regex("(?i)\\bEP?\\s*\\d{1,3}\\b"), " ")
-        s = s.replace(Regex("(?i)[._\\-\\s]\\d{1,3}[._\\-\\s]*(?=\\.[A-Za-z0-9]{2,4}|$)"), " ")
+        s = s.replace(Regex("(?i)(?<![A-Za-z0-9])(?:19|20)\\d{2}(?![A-Za-z0-9])"), " ")
+        s = s.replace(Regex("(?i)\\b\\d{3,4}[pP]\\d{0,2}\\b|\\b[248][kK]\\d{0,2}\\b"), " ")
+        s = s.replace(Regex("(?i)\\b\\d{2,3}fps\\b"), " ")
         for (t in noiseTokens) s = s.replace(Regex("(?i)(?<![A-Za-z0-9])${Regex.escape(t)}(?![A-Za-z0-9])"), " ")
-        return s.replace(Regex("[._]+"), " ").replace(Regex("\\s+"), " ").trim()
+        // 末尾集号 .01（须在噪声词后，避免误伤 5.1 音轨）
+        s = s.replace(Regex("(?i)[._\\-\\s]\\d{1,3}[._\\-\\s]*(?=\\.[A-Za-z0-9]{2,4}|$)"), " ")
+        return s.replace(Regex("[._\\-+]+"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** 提取季号（1-based）；0 表示无季号。支持 S02E05 / s2 e5 / 2x05 / Season 2 / 第2季 / 第二季 */
+    fun extractSeasonNo(raw: String): Int {
+        val s = raw.substringAfterLast('/').substringAfterLast('\\')
+        Regex("(?i)[Ss](\\d{1,2})[\\s._\\-]*[Ee]\\d{1,3}").find(s)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: 0 }
+        Regex("(?i)\\bSeason\\s*(\\d{1,2})\\b").find(s)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: 0 }
+        Regex("(?<!\\d)(\\d{1,2})x\\d{2,3}(?!\\d)").find(s)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: 0 }
+        Regex("第\\s*(\\d{1,2})\\s*季").find(s)?.let { return it.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: 0 }
+        val cn = arrayOf("", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十")
+        Regex("第([一二三四五六七八九十])\\s*季").find(s)?.let { return cn.indexOf(it.groupValues[1]).takeIf { it > 0 } ?: 0 }
+        return 0
     }
 
     /** 提取集号（1-based） */
